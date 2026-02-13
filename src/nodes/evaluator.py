@@ -15,6 +15,8 @@ class Evaluator:
         self.llm = ChatOpenAI(
             model=config.llm_model,
             temperature=0.3,  # Lower temperature for consistent evaluation
+            api_key=config.openai_api_key,
+            base_url=config.openai_api_base,
         )
 
     async def evaluate(self, state: ResearchState) -> Tuple[ResearchState, str]:

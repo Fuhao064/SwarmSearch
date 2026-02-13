@@ -15,6 +15,8 @@ class Finalizer:
         self.llm = ChatOpenAI(
             model=config.llm_model,
             temperature=0.5,  # Balanced between creativity and accuracy
+            api_key=config.openai_api_key,
+            base_url=config.openai_api_base,
         )
 
     async def finalize(self, state: ResearchState) -> ResearchState:

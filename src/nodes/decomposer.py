@@ -15,6 +15,8 @@ class QueryDecomposer:
         self.llm = ChatOpenAI(
             model=config.llm_model,
             temperature=config.temperature,
+            api_key=config.openai_api_key,
+            base_url=config.openai_api_base,
         )
 
     async def decompose(self, state: ResearchState) -> ResearchState:

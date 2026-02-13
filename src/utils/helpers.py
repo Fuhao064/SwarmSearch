@@ -4,8 +4,37 @@ import asyncio
 from typing import Any, Callable, List, TypeVar
 from functools import wraps
 import time
+import json
+from pathlib import Path
 
 T = TypeVar('T')
+
+
+def load_llm_config(provider: str = "alibaba", model_key: str = "qwen-flash") -> dict:
+    """Load LLM configuration from keys.json."""
+    keys_path = Path("keys.json")
+    if not keys_path.exists():
+        # Try to find it in the root if we are in src/utils
+        keys_path = Path(__file__).parents[2] / "keys.json"
+
+    if not keys_path.exists():
+        return {}
+
+    try:
+        with open(keys_path, "r", encoding="utf-8") as f:
+            config = json.load(f)
+            provider_config = config.get("providers", {}).get(provider, {})
+            if provider_config:
+                model_name = provider_config.get("models", {}).get(model_key, model_key)
+                return {
+                    "base_url": provider_config.get("base_url"),
+                    "api_key": provider_config.get("api_key"),
+                    "model_name": model_name
+                }
+    except Exception as e:
+        print(f"Error loading keys.json: {e}")
+    
+    return {}
 
 
 def retry_on_error(

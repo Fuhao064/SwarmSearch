@@ -4,7 +4,8 @@
       "WebSearch",
       "all",
       "WebFetch(domain:github.com)",
-      "WebFetch(domain:langchain-ai.github.io)"
+      "WebFetch(domain:langchain-ai.github.io)",
+      "Bash(ls:*)"
     ]
   }
 }

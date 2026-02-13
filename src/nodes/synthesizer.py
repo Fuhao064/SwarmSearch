@@ -15,6 +15,8 @@ class Synthesizer:
         self.llm = ChatOpenAI(
             model=config.llm_model,
             temperature=config.temperature,
+            api_key=config.openai_api_key,
+            base_url=config.openai_api_base,
         )
 
     def _format_search_results(self, sub_queries: List[SubQuery]) -> str:
