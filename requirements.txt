@@ -1,0 +1,31 @@
+# SwarmSearch - Deep Research System Requirements
+
+# Core dependencies
+langgraph>=0.2.0
+langchain>=0.3.0
+langchain-core>=0.3.0
+langchain-openai>=0.2.0
+
+# Search APIs
+tavily-python>=0.5.0
+
+# HTTP client
+aiohttp>=3.9.0
+
+# Data validation
+pydantic>=2.5.0
+
+# Environment management
+python-dotenv>=1.0.0
+
+# Optional dependencies for enhanced functionality
+# Uncomment as needed
+# serpapi>=1.0.0  # Alternative search API
+# duckduckgo-search>=3.9.0  # Free search alternative
+
+# Development dependencies (optional)
+# pytest>=7.4.0
+# pytest-asyncio>=0.21.0
+# black>=23.0.0
+# isort>=5.12.0
+# mypy>=1.5.0
