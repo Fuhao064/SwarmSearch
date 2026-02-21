@@ -149,3 +149,20 @@ cython_debug/
 .vscode/
 
 keys.json
+
+.claude
+
+# Test files
+test_*.py
+test_*.md
+
+# Temporary files
+*.tmp
+*.log
+
+# Worktrees
+.worktrees/
+worktrees/
+
+# Plans directory
+docs/plans/
