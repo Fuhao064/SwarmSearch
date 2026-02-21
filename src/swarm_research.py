@@ -29,6 +29,14 @@ from .visualization import (
     HTMLDashboardGenerator,
     VisualizationData
 )
+from config.settings import VectorStoreConfig
+from .vector_store import (
+    VectorStore,
+    ChromaDBStore,
+    ResearchRecord,
+    VectorSearchResult,
+    create_embedding_provider,
+)
 
 
 class SwarmResearch:
@@ -51,16 +59,20 @@ class SwarmResearch:
         ```
     """
 
-    def __init__(self, crawler_config: Optional[Dict[str, Any]] = None):
+    def __init__(self, crawler_config: Optional[Dict[str, Any]] = None, vector_store_config: Optional[VectorStoreConfig] = None):
         """
         Initialize the SwarmResearch instance.
 
         Args:
             crawler_config: Optional configuration for the web crawler
+            vector_store_config: Optional configuration for the vector store
         """
         self.swarm = SwarmManager()
         self.search_manager = SearchManager()
         self.crawler = CrawlerTool(crawler_config or CrawlerConfig.default())
+        self.vector_store_config = vector_store_config or VectorStoreConfig()
+        self._vector_store: Optional[VectorStore] = None
+        self._vector_store_initialized = False
         self._initialized = False
         self._tracer: Optional[ExecutionTracer] = None
         self._dashboard_generator: Optional[HTMLDashboardGenerator] = None
@@ -89,6 +101,15 @@ class SwarmResearch:
             self.swarm.register_agent(agent)
 
         self._initialized = True
+
+    async def _initialize_vector_store(self):
+        """Initialize the vector store if needed."""
+        if self._vector_store_initialized:
+            return
+
+        self._vector_store = ChromaDBStore(config=self.vector_store_config)
+        await self._vector_store.initialize()
+        self._vector_store_initialized = True
 
     async def research(
         self,
@@ -268,6 +289,193 @@ class SwarmResearch:
         if self._tracer:
             return self._tracer.get_data()
         return None
+
+    async def research_with_vector_store(
+        self,
+        query: str,
+        max_iterations: int = 15,
+        verbose: bool = False,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        enable_visualization: bool = False,
+        visualization_output_dir: Optional[str] = None,
+        auto_save: bool = True,
+        search_similar_first: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Conduct research and automatically save to vector store.
+
+        Args:
+            query: The research question or topic
+            max_iterations: Maximum number of agent handoffs
+            verbose: Whether to print progress information
+            progress_callback: Optional progress callback
+            enable_visualization: Whether to enable visualization
+            visualization_output_dir: Directory to save visualization files
+            auto_save: Whether to automatically save to vector store
+            search_similar_first: Whether to search similar research first
+
+        Returns:
+            Dictionary containing research results and similar studies if requested
+        """
+        result = {
+            "status": "failed",
+            "query": query,
+            "similar_research": [],
+        }
+
+        try:
+            # Optionally search for similar research first
+            if search_similar_first:
+                try:
+                    similar = await self.search_similar_research(query, top_k=3)
+                    result["similar_research"] = similar
+                    if verbose and similar:
+                        print(f"\n📚 Found {len(similar)} similar research studies:")
+                        for i, study in enumerate(similar, 1):
+                            print(f"   {i}. {study['report_title']} (score: {study['similarity_score']:.2f})")
+                except Exception as e:
+                    if verbose:
+                        print(f"   ⚠ Could not search similar research: {e}")
+
+            # Conduct the research
+            research_result = await self.research(
+                query=query,
+                max_iterations=max_iterations,
+                verbose=verbose,
+                progress_callback=progress_callback,
+                enable_visualization=enable_visualization,
+                visualization_output_dir=visualization_output_dir,
+            )
+
+            result.update(research_result)
+
+            # Auto-save to vector store if successful
+            if auto_save and research_result.get("status") == "completed":
+                try:
+                    await self._initialize_vector_store()
+                    record = ResearchRecord.from_research_result(research_result)
+                    record_id = await self._vector_store.add(record)
+                    result["record_id"] = record_id
+                    if verbose:
+                        print(f"\n💾 Research saved to vector store (ID: {record_id})")
+                except Exception as e:
+                    if verbose:
+                        print(f"\n⚠ Failed to save to vector store: {e}")
+                    # Don't fail the whole research if save fails
+
+            return result
+
+        except Exception as e:
+            result["error"] = str(e)
+            return result
+
+    async def search_similar_research(
+        self,
+        query: str,
+        top_k: int = 5,
+        similarity_threshold: Optional[float] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Search for similar research studies.
+
+        Args:
+            query: Search query
+            top_k: Number of results to return
+            similarity_threshold: Minimum similarity score (0-1)
+
+        Returns:
+            List of similar research results as dictionaries
+        """
+        await self._initialize_vector_store()
+
+        results = await self._vector_store.search(
+            query=query,
+            top_k=top_k,
+            similarity_threshold=similarity_threshold,
+        )
+
+        return [r.to_dict() for r in results]
+
+    async def get_research_record(
+        self,
+        record_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Get a specific research record by ID.
+
+        Args:
+            record_id: The record ID
+
+        Returns:
+            The research record as a dictionary, or None if not found
+        """
+        await self._initialize_vector_store()
+
+        record = await self._vector_store.get(record_id)
+        if record:
+            return {
+                "record_id": record.record_id,
+                "query": record.query,
+                "report_title": record.report_title,
+                "report_markdown": record.report_markdown,
+                "created_at": record.created_at.isoformat(),
+                "completed_at": record.completed_at.isoformat() if record.completed_at else None,
+                "session_id": record.session_id,
+                "iterations": record.iterations,
+                "word_count": record.word_count,
+                "sections_count": record.sections_count,
+                "confidence_score": record.confidence_score,
+                "tags": record.tags,
+            }
+        return None
+
+    async def list_research_records(
+        self,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        """
+        List recent research records.
+
+        Args:
+            limit: Maximum number of records
+            offset: Pagination offset
+
+        Returns:
+            List of research record summaries
+        """
+        await self._initialize_vector_store()
+
+        records = await self._vector_store.list(limit=limit, offset=offset)
+
+        return [
+            {
+                "record_id": r.record_id,
+                "query": r.query,
+                "report_title": r.report_title,
+                "created_at": r.created_at.isoformat(),
+                "word_count": r.word_count,
+                "similarity_score": None,
+            }
+            for r in records
+        ]
+
+    async def delete_research_record(self, record_id: str) -> bool:
+        """
+        Delete a research record.
+
+        Args:
+            record_id: The record ID
+
+        Returns:
+            True if deleted
+        """
+        await self._initialize_vector_store()
+        return await self._vector_store.delete(record_id)
+
+    def get_vector_store(self) -> Optional[VectorStore]:
+        """Get the underlying vector store instance."""
+        return self._vector_store
 
 
 # Convenience function for synchronous usage
