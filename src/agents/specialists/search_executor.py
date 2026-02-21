@@ -2,11 +2,13 @@
 
 from typing import Dict, Any, List, Optional
 import asyncio
+import os
 from datetime import datetime
 
 from ..base import BaseAgent, AgentResult, AgentCapability, HandoffRequest, HandoffReason
 from ..context import AgentContext, ResearchFinding
 from ...tools.search import SearchManager, SearchResult
+from ...tools.crawler import CrawlerTool
 
 
 class SearchExecutorAgent(BaseAgent):
@@ -18,11 +20,14 @@ class SearchExecutorAgent(BaseAgent):
     - Evaluate search result quality
     - Extract relevant information snippets
     - Identify areas needing deeper search
+    - Optionally crawl web pages for full content
     """
 
     def __init__(
         self,
         search_manager: SearchManager,
+        crawler: Optional[CrawlerTool] = None,
+        crawl_mode: str = "auto",  # auto|always|never
         llm_config: Optional[Dict[str, Any]] = None
     ):
         instructions = """You are a Search Execution Expert. Your task is to execute comprehensive searches.
@@ -52,6 +57,8 @@ Be thorough - comprehensive search is the foundation of good research."""
         )
 
         self.search_manager = search_manager
+        self.crawler = crawler
+        self.crawl_mode = crawl_mode
 
     def _register_capabilities(self):
         """Register agent capabilities."""
@@ -95,29 +102,64 @@ Be thorough - comprehensive search is the foundation of good research."""
                     "priority": 1
                 }]
 
-            # Execute searches in parallel
-            search_tasks = []
-            for sq in sub_queries:
-                task = self._execute_single_search(
-                    sq.get("query", context.query),
+            # Execute searches sequentially.
+            # ddgs may deadlock under concurrent initialization on some environments (notably Windows),
+            # so we avoid parallel execution here for stability.
+            search_results: List[Any] = []
+            completed_count = 0
+            for idx, sq in enumerate(sub_queries, start=1):
+                query_text = sq.get("query", context.query)
+                self._emit_progress(
+                    context,
+                    "search_subquery_started",
+                    index=idx,
+                    total=len(sub_queries),
+                    query=query_text[:120],
+                )
+                result = await self._execute_single_search(
+                    query_text,
                     sq.get("priority", 1)
                 )
-                search_tasks.append(task)
+                search_results.append(result)
+                completed_count += 1
+                self._emit_progress(
+                    context,
+                    "search_progress",
+                    pending=max(0, len(sub_queries) - completed_count),
+                    completed=completed_count,
+                    total=len(sub_queries),
+                )
 
-            # Wait for all searches to complete
-            search_results = await asyncio.gather(*search_tasks, return_exceptions=True)
-
-            # Process results
+            # Process results with optional crawling
             all_results = []
-            for i, (sq, result) in enumerate(zip(sub_queries, search_results)):
+            for i, (sq, result) in enumerate(zip(sub_queries, search_results), start=1):
                 if isinstance(result, Exception):
+                    self._emit_progress(
+                        context,
+                        "search_subquery_failed",
+                        index=i,
+                        total=len(sub_queries),
+                        query=sq.get("query", context.query)[:120],
+                        error=str(result),
+                    )
                     # Log error but continue with other results
                     continue
 
+                # Enhance results with crawling
+                enhanced_result = await self._enhance_results_with_crawling(result, context)
+
+                self._emit_progress(
+                    context,
+                    "search_subquery_completed",
+                    index=i,
+                    total=len(sub_queries),
+                    query=sq.get("query", context.query)[:120],
+                    result_count=len(enhanced_result),
+                )
                 all_results.append({
                     "sub_query": sq,
-                    "results": [self._search_result_to_dict(r) for r in result],
-                    "result_count": len(result)
+                    "results": [self._search_result_to_dict(r) for r in enhanced_result],
+                    "result_count": len(enhanced_result)
                 })
 
             # Store results in shared memory
@@ -170,6 +212,22 @@ Be thorough - comprehensive search is the foundation of good research."""
                 confidence=0.0
             )
 
+    def _emit_progress(self, context: AgentContext, event: str, **payload):
+        """Emit progress event if callback exists in context metadata."""
+        progress_callback = context.metadata.get("progress_callback")
+        if not callable(progress_callback):
+            return
+        progress_payload = {
+            "event": event,
+            "timestamp": datetime.now().isoformat(),
+            "agent": self.name,
+            **payload,
+        }
+        try:
+            progress_callback(progress_payload)
+        except Exception:
+            pass
+
     async def _get_sub_queries(self, context: AgentContext) -> List[Dict[str, Any]]:
         """Get sub-queries from shared memory or create default."""
         # Try to get analysis from shared memory
@@ -199,11 +257,18 @@ Be thorough - comprehensive search is the foundation of good research."""
             # Determine number of results based on priority
             num_results = 5 if priority <= 2 else 3
 
-            # Execute search
-            results = await self.search_manager.search(query, num_results)
+            # Execute search with timeout to prevent hanging in external providers.
+            timeout_seconds = float(os.getenv("SEARCH_TIMEOUT", "6"))
+            results = await asyncio.wait_for(
+                self.search_manager.search(query, num_results),
+                timeout=timeout_seconds
+            )
 
             return results
 
+        except asyncio.TimeoutError:
+            print(f"Search timeout for query '{query}'")
+            return []
         except Exception as e:
             # Log error and return empty list
             print(f"Search error for query '{query}': {e}")
@@ -217,8 +282,91 @@ Be thorough - comprehensive search is the foundation of good research."""
             "snippet": result.snippet,
             "content": result.content,
             "source_type": result.source_type,
-            "relevance_score": result.relevance_score
+            "relevance_score": result.relevance_score,
+            "crawled": result.crawled,
+            "crawl_success": result.crawl_success,
+            "crawl_error": result.crawl_error,
+            "crawl_metadata": result.crawl_metadata
         }
+
+    async def _enhance_results_with_crawling(self, results: List[SearchResult], context: AgentContext) -> List[SearchResult]:
+        """
+        Enhance search results by crawling web pages for full content.
+
+        Args:
+            results: List of search results
+            context: Agent context
+
+        Returns:
+            Enhanced search results with crawled content
+        """
+        if not self.crawler or not self.crawler.is_available():
+            return results
+
+        if self.crawl_mode == "never":
+            return results
+
+        # Determine which URLs to crawl
+        urls_to_crawl: List[str] = []
+        for result in results:
+            # In auto mode: only crawl if content is missing or is just the snippet
+            if self.crawl_mode == "auto":
+                has_content = result.content and len(result.content) > len(result.snippet) + 100
+                if has_content:
+                    continue
+            # In always mode: crawl everything (that should be crawled)
+            if self.crawler.should_crawl_url(result.url):
+                urls_to_crawl.append(result.url)
+
+        if not urls_to_crawl:
+            return results
+
+        self._emit_progress(
+            context,
+            "crawl_started",
+            urls_count=len(urls_to_crawl),
+        )
+
+        # Crawl URLs
+        crawl_results = await self.crawler.crawl_urls(
+            urls_to_crawl,
+            max_urls=len(urls_to_crawl),
+            progress_callback=lambda url, completed, total: self._emit_progress(
+                context,
+                "crawl_progress",
+                url=url[:80],
+                completed=completed,
+                total=total,
+            )
+        )
+
+        # Update results with crawl data
+        crawl_map = {cr.url: cr for cr in crawl_results}
+        enhanced_results = []
+        crawl_success_count = 0
+
+        for result in results:
+            crawl_result = crawl_map.get(result.url)
+            if crawl_result:
+                result.crawled = True
+                result.crawl_success = crawl_result.success
+                result.crawl_error = crawl_result.error
+                result.crawl_metadata = crawl_result.metadata
+
+                if crawl_result.success and crawl_result.content:
+                    result.content = crawl_result.content
+                    crawl_success_count += 1
+
+            enhanced_results.append(result)
+
+        self._emit_progress(
+            context,
+            "crawl_completed",
+            attempted=len(crawl_results),
+            successful=crawl_success_count,
+        )
+
+        return enhanced_results
 
     async def should_handoff(
         self,

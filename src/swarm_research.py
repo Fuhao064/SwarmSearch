@@ -6,8 +6,9 @@ the Swarm Agent pattern with multiple specialized AI agents.
 """
 
 import asyncio
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Callable
 from datetime import datetime
+from pathlib import Path
 
 from .agents.master import MasterAgent
 from .agents.specialists import (
@@ -22,6 +23,12 @@ from .agents.handoff import HandoffManager
 from .agents.shared_memory import SharedMemory
 from .orchestration.swarm_manager import SwarmManager
 from .tools.search import SearchManager
+from .tools.crawler import CrawlerTool, CrawlerConfig
+from .visualization import (
+    ExecutionTracer,
+    HTMLDashboardGenerator,
+    VisualizationData
+)
 
 
 class SwarmResearch:
@@ -36,32 +43,44 @@ class SwarmResearch:
 
         results = await swarm.research(
             query="What are the latest advances in quantum computing?",
-            verbose=True
+            verbose=True,
+            enable_visualization=True
         )
 
         print(results['report']['markdown'])
         ```
     """
 
-    def __init__(self):
-        """Initialize the SwarmResearch instance."""
+    def __init__(self, crawler_config: Optional[Dict[str, Any]] = None):
+        """
+        Initialize the SwarmResearch instance.
+
+        Args:
+            crawler_config: Optional configuration for the web crawler
+        """
         self.swarm = SwarmManager()
         self.search_manager = SearchManager()
+        self.crawler = CrawlerTool(crawler_config or CrawlerConfig.default())
         self._initialized = False
+        self._tracer: Optional[ExecutionTracer] = None
+        self._dashboard_generator: Optional[HTMLDashboardGenerator] = None
 
     async def _initialize(self):
         """Initialize all agents and register them with the swarm."""
         if self._initialized:
             return
 
+        # Get crawl mode from config
+        crawl_mode = self.crawler.config.get("search_mode", "auto")
+
         # Create agents
         agents = [
             MasterAgent(self.swarm.handoff_manager, self.swarm.shared_memory),
             QueryAnalystAgent(),
-            SearchExecutorAgent(self.search_manager),
+            SearchExecutorAgent(self.search_manager, self.crawler, crawl_mode),
             SourceValidatorAgent(),
             InformationSynthesizerAgent(),
-            DeepResearcherAgent(),
+            DeepResearcherAgent(self.crawler),
             ReportWriterAgent()
         ]
 
@@ -75,7 +94,10 @@ class SwarmResearch:
         self,
         query: str,
         max_iterations: int = 15,
-        verbose: bool = False
+        verbose: bool = False,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        enable_visualization: bool = False,
+        visualization_output_dir: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Conduct research using the swarm of agents.
@@ -84,6 +106,9 @@ class SwarmResearch:
             query: The research question or topic
             max_iterations: Maximum number of agent handoffs (default: 15)
             verbose: Whether to print progress information (default: False)
+            progress_callback: Optional callback for progress updates
+            enable_visualization: Whether to enable visualization (default: False)
+            visualization_output_dir: Directory to save visualization files (optional)
 
         Returns:
             Dictionary containing:
@@ -92,6 +117,8 @@ class SwarmResearch:
             - report: The final research report (if successful)
             - iterations: Number of agent handoffs performed
             - handoff_history: Sequence of agent transitions
+            - visualization: Visualization data (if enabled)
+            - visualization_files: Paths to visualization files (if saved)
             - error: Error message (if failed)
         """
         # Initialize swarm
@@ -100,7 +127,28 @@ class SwarmResearch:
         if verbose:
             print(f"\n🔍 Starting Swarm Research: {query[:60]}...")
             print(f"   Max iterations: {max_iterations}")
-            print(f"   Agents available: {len(self.swarm.agents)}\n")
+            print(f"   Agents available: {len(self.swarm.agents)}")
+            print(f"   Visualization: {'Enabled' if enable_visualization else 'Disabled'}\n")
+
+        # Set up visualization tracer
+        tracer: Optional[ExecutionTracer] = None
+        combined_callback = progress_callback
+
+        if enable_visualization:
+            tracer = ExecutionTracer()
+            self._tracer = tracer
+            self._dashboard_generator = HTMLDashboardGenerator()
+
+            # Combine callbacks
+            async def wrapped_callback(event: Dict[str, Any]):
+                await tracer.handle_event(event)
+                if progress_callback:
+                    if asyncio.iscoroutinefunction(progress_callback):
+                        await progress_callback(event)
+                    else:
+                        progress_callback(event)
+
+            combined_callback = wrapped_callback
 
         try:
             # Execute research
@@ -108,7 +156,10 @@ class SwarmResearch:
                 query=query,
                 starting_agent="MasterAgent",
                 max_iterations=max_iterations,
-                metadata={"verbose": verbose}
+                metadata={
+                    "verbose": verbose,
+                    "progress_callback": combined_callback,
+                }
             )
 
             # Format response
@@ -123,6 +174,28 @@ class SwarmResearch:
 
             if results.get("status") == "failed":
                 response["error"] = results.get("error", "Unknown error")
+
+            # Add visualization data if enabled
+            if enable_visualization and tracer:
+                viz_data = tracer.get_data()
+                viz_data.query = query
+                response["visualization"] = viz_data.to_dict()
+
+                # Save visualization files if output directory specified
+                if visualization_output_dir:
+                    saved_files = self._save_visualization_files(
+                        viz_data,
+                        visualization_output_dir,
+                        response["session_id"]
+                    )
+                    response["visualization_files"] = {
+                        k: str(v) for k, v in saved_files.items()
+                    }
+
+                    if verbose:
+                        print(f"\n📊 Visualization files saved to: {visualization_output_dir}")
+                        for name, path in saved_files.items():
+                            print(f"   - {name}: {path.name}")
 
             if verbose:
                 if response["status"] == "completed":
@@ -152,6 +225,34 @@ class SwarmResearch:
         finally:
             # Clean up
             await self.search_manager.close()
+            await self.crawler.close()
+
+    def _save_visualization_files(
+        self,
+        viz_data: VisualizationData,
+        output_dir: str,
+        session_id: str
+    ) -> Dict[str, Path]:
+        """
+        Save visualization files to the specified directory.
+
+        Args:
+            viz_data: Visualization data
+            output_dir: Output directory
+            session_id: Session ID for filename prefix
+
+        Returns:
+            Dictionary of file type to Path
+        """
+        if not self._dashboard_generator:
+            self._dashboard_generator = HTMLDashboardGenerator()
+
+        prefix = session_id or datetime.now().strftime("%Y%m%d_%H%M%S")
+        return self._dashboard_generator.save_all_files(
+            viz_data,
+            output_dir,
+            prefix=prefix
+        )
 
     def get_swarm_status(self) -> Dict[str, Any]:
         """Get current status of the swarm."""
@@ -162,12 +263,21 @@ class SwarmResearch:
             "metrics": self.swarm.get_metrics() if self.swarm else {}
         }
 
+    def get_last_visualization_data(self) -> Optional[VisualizationData]:
+        """Get visualization data from the last research run."""
+        if self._tracer:
+            return self._tracer.get_data()
+        return None
+
 
 # Convenience function for synchronous usage
 def research(
     query: str,
     max_iterations: int = 15,
-    verbose: bool = False
+    verbose: bool = False,
+    progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+    enable_visualization: bool = False,
+    visualization_output_dir: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Synchronous wrapper for conducting swarm research.
@@ -176,46 +286,69 @@ def research(
         query: The research question or topic
         max_iterations: Maximum number of agent handoffs
         verbose: Whether to print progress information
+        progress_callback: Optional callback for progress updates
+        enable_visualization: Whether to enable visualization
+        visualization_output_dir: Directory to save visualization files
 
     Returns:
         Dictionary containing research results
     """
     swarm = SwarmResearch()
-    return asyncio.run(swarm.research(query, max_iterations, verbose))
+    return asyncio.run(swarm.research(
+        query,
+        max_iterations,
+        verbose,
+        progress_callback,
+        enable_visualization,
+        visualization_output_dir
+    ))
 
 
 # Example usage
 if __name__ == "__main__":
-    # Example: Run a research query
+    # Example: Run a research query with visualization
     query = "What are the latest advances in quantum computing in 2024?"
 
     print("=" * 80)
-    print("SWARM SEARCH - Example Usage")
+    print("SWARM SEARCH - Example Usage with Visualization")
     print("=" * 80)
     print(f"\nQuery: {query}\n")
 
-    # Run research
-    results = research(query, max_iterations=10, verbose=True)
+    # Run research with visualization enabled
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmpdir:
+        results = research(
+            query,
+            max_iterations=10,
+            verbose=True,
+            enable_visualization=True,
+            visualization_output_dir=tmpdir
+        )
 
-    # Print summary
-    print("\n" + "=" * 80)
-    print("RESULTS SUMMARY")
-    print("=" * 80)
-    print(f"Status: {results['status']}")
-    print(f"Iterations: {results['iterations']}")
+        # Print summary
+        print("\n" + "=" * 80)
+        print("RESULTS SUMMARY")
+        print("=" * 80)
+        print(f"Status: {results['status']}")
+        print(f"Iterations: {results['iterations']}")
 
-    if results['status'] == 'completed':
-        report = results['report']
-        print(f"\nReport Generated:")
-        print(f"  Title: {report.get('title', 'N/A')}")
-        print(f"  Word Count: {report.get('word_count', 0):,}")
-        print(f"  Sections: {report.get('statistics', {}).get('sections_count', 0)}")
+        if results['status'] == 'completed':
+            report = results['report']
+            print(f"\nReport Generated:")
+            print(f"  Title: {report.get('title', 'N/A')}")
+            print(f"  Word Count: {report.get('word_count', 0):,}")
+            print(f"  Sections: {report.get('statistics', {}).get('sections_count', 0)}")
 
-        # Save to file
-        if report.get('markdown'):
-            filename = f"research_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.md"
-            with open(filename, "w", encoding="utf-8") as f:
-                f.write(report['markdown'])
-            print(f"\n✓ Report saved to: {filename}")
-    else:
-        print(f"\n✗ Research failed: {results.get('error', 'Unknown error')}")
+            if 'visualization_files' in results:
+                print(f"\nVisualization Files:")
+                for name, path in results['visualization_files'].items():
+                    print(f"  - {name}: {path}")
+
+            # Save to file
+            if report.get('markdown'):
+                filename = f"research_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.md"
+                with open(filename, "w", encoding="utf-8") as f:
+                    f.write(report['markdown'])
+                print(f"\n✓ Report saved to: {filename}")
+        else:
+            print(f"\n✗ Research failed: {results.get('error', 'Unknown error')}")

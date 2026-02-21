@@ -5,6 +5,7 @@ from datetime import datetime
 
 from ..base import BaseAgent, AgentResult, AgentCapability, HandoffRequest, HandoffReason
 from ..context import AgentContext, ResearchFinding
+from ...tools.crawler import CrawlerTool
 
 
 class DeepResearcherAgent(BaseAgent):
@@ -14,12 +15,14 @@ class DeepResearcherAgent(BaseAgent):
     Capabilities:
     - Identify sub-topics requiring deep exploration
     - Execute recursive search on identified areas
+    - Perform deep crawling of relevant web pages
     - Build detailed knowledge graphs
     - Generate deep dive analysis reports
     """
 
     def __init__(
         self,
+        crawler: Optional[CrawlerTool] = None,
         llm_config: Optional[Dict[str, Any]] = None,
         max_depth: int = 2
     ):
@@ -57,6 +60,7 @@ Be thorough and don't stop at surface-level findings."""
             ]
         )
 
+        self.crawler = crawler
         self.max_depth = max_depth
         self.current_depth = 0
 
@@ -99,10 +103,16 @@ Be thorough and don't stop at surface-level findings."""
             )
 
             gaps = synthesis.get("knowledge_gaps", [])
+            self._emit_progress(
+                context,
+                "deep_research_started",
+                gaps_count=len(gaps),
+            )
 
             if not gaps:
                 # No gaps to research - return success
                 duration = (datetime.now() - start_time).total_seconds()
+                self._emit_progress(context, "deep_research_skipped")
 
                 return AgentResult(
                     success=True,
@@ -115,9 +125,22 @@ Be thorough and don't stop at surface-level findings."""
 
             # Perform deep research on identified gaps
             deep_findings = []
-            for gap in gaps[:3]:  # Limit to top 3 gaps
+            for index, gap in enumerate(gaps[:3], start=1):  # Limit to top 3 gaps
+                self._emit_progress(
+                    context,
+                    "deep_research_gap_started",
+                    gap_index=index,
+                    gap_topic=gap.get("concept", "Unknown topic"),
+                )
                 finding = await self._research_gap(gap, context)
                 deep_findings.append(finding)
+                self._emit_progress(
+                    context,
+                    "deep_research_gap_completed",
+                    gap_index=index,
+                    gap_topic=finding.get("gap_topic", "Unknown topic"),
+                    confidence=finding.get("confidence", 0.0),
+                )
 
             # Store deep research results
             deep_research_results = {
@@ -148,6 +171,11 @@ Be thorough and don't stop at surface-level findings."""
                 await context.add_finding(research_finding)
 
             duration = (datetime.now() - start_time).total_seconds()
+            self._emit_progress(
+                context,
+                "deep_research_completed",
+                gaps_researched=len(deep_findings),
+            )
 
             return AgentResult(
                 success=True,
@@ -163,6 +191,7 @@ Be thorough and don't stop at surface-level findings."""
 
         except Exception as e:
             duration = (datetime.now() - start_time).total_seconds()
+            self._emit_progress(context, "deep_research_failed", error=str(e))
 
             return AgentResult(
                 success=False,
@@ -173,89 +202,172 @@ Be thorough and don't stop at surface-level findings."""
                 confidence=0.0
             )
 
+    def _emit_progress(self, context: AgentContext, event: str, **payload):
+        """Emit progress event if callback exists in context metadata."""
+        progress_callback = context.metadata.get("progress_callback")
+        if not callable(progress_callback):
+            return
+        progress_payload = {
+            "event": event,
+            "timestamp": datetime.now().isoformat(),
+            "agent": self.name,
+            **payload,
+        }
+        try:
+            progress_callback(progress_payload)
+        except Exception:
+            pass
+
     async def _research_gap(
         self,
         gap: Dict[str, Any],
         context: AgentContext
     ) -> Dict[str, Any]:
-        """Research a specific knowledge gap."""
+        """
+        Research a specific knowledge gap using deep crawling.
+
+        Args:
+            gap: Knowledge gap information
+            context: Agent context
+
+        Returns:
+            Deep research findings
+        """
         gap_topic = gap.get("concept", "Unknown topic")
         gap_type = gap.get("type", "unknown")
 
-        # In a full implementation, this would:
-        # 1. Formulate specific research questions
-        # 2. Execute targeted searches
-        # 3. Analyze and synthesize findings
-        # For now, create a structured placeholder
+        # Get search results from shared memory to find relevant URLs
+        search_results = await self.shared_memory.read(
+            "search_results",
+            self.name,
+            []
+        )
+
+        # Collect relevant URLs for this gap
+        relevant_urls: List[str] = []
+        topic_keywords = [gap_topic.lower()] + gap.get("related_terms", [])
+
+        for result_group in search_results:
+            results = result_group.get("results", [])
+            for result in results:
+                url = result.get("url", "")
+                title = result.get("title", "").lower()
+                snippet = result.get("snippet", "").lower()
+
+                # Check if result is relevant to the gap topic
+                has_keyword = any(
+                    kw.lower() in title or kw.lower() in snippet
+                    for kw in topic_keywords
+                )
+                if has_keyword and url:
+                    relevant_urls.append(url)
+
+        # Deduplicate URLs
+        relevant_urls = list(set(relevant_urls))[:10]
+
+        deep_crawl_results: Dict[str, Any] = {}
+        crawled_content: List[str] = []
+        sources: List[str] = []
+
+        # Perform deep crawl if crawler is available
+        if self.crawler and self.crawler.is_available() and relevant_urls:
+            self._emit_progress(
+                context,
+                "deep_crawl_started",
+                gap_topic=gap_topic,
+                urls_count=len(relevant_urls),
+            )
+
+            try:
+                # Use topic keywords for relevance filtering during deep crawl
+                deep_crawl_results = await self.crawler.deep_crawl(
+                    seed_urls=relevant_urls,
+                    topic_keywords=topic_keywords,
+                    max_depth=2,
+                    max_total=15
+                )
+
+                # Extract content from successful crawls
+                for url, crawl_result in deep_crawl_results.get("results", {}).items():
+                    if crawl_result.success and crawl_result.content:
+                        crawled_content.append(
+                            f"--- {crawl_result.title or url} ---\n{crawl_result.content}"
+                        )
+                        sources.append(url)
+
+                self._emit_progress(
+                    context,
+                    "deep_crawl_completed",
+                    gap_topic=gap_topic,
+                    crawled_count=deep_crawl_results.get("total_crawled", 0),
+                )
+
+            except Exception as e:
+                self._emit_progress(
+                    context,
+                    "deep_crawl_failed",
+                    gap_topic=gap_topic,
+                    error=str(e),
+                )
+
+        # Generate summary based on crawled content or placeholder
+        if crawled_content:
+            summary = (
+                f"Deep research on '{gap_topic}' conducted through crawling "
+                f"{len(sources)} relevant pages. Key content extracted from: "
+                f"{', '.join(url[:60] + '...' for url in sources[:3])}"
+            )
+            confidence = 0.8
+        else:
+            summary = (
+                f"Research on '{gap_topic}' identified through gap analysis. "
+                f"This area was flagged as having limited coverage ({gap.get('current_sources', 0)} sources). "
+                f"{'Deep crawl attempted but no content retrieved.' if relevant_urls else 'No relevant URLs found for deep crawl.'}"
+            )
+            confidence = 0.6
+
+        recommendations = [
+            f"Conduct additional searches specifically targeting '{gap_topic}'",
+            "Look for academic or expert sources on this topic",
+            "Consider related concepts and synonyms"
+        ]
+
+        if len(crawled_content) < 3:
+            recommendations.append(
+                f"Additional crawling of more specialized sources on '{gap_topic}' may yield better results"
+            )
 
         return {
             "gap_topic": gap_topic,
             "gap_type": gap_type,
-            "summary": f"Research on '{gap_topic}' identified through gap analysis. "
-                      f"This area was flagged as having limited coverage ({gap.get('current_sources', 0)} sources). "
-                      f"Further investigation would be needed for comprehensive understanding.",
-            "sources": [],  # Would be populated with actual research
-            "confidence": 0.6,  # Lower confidence due to limited research
-            "recommendations": [
-                f"Conduct additional searches specifically targeting '{gap_topic}'",
-                "Look for academic or expert sources on this topic",
-                "Consider related concepts and synonyms"
-            ]
+            "summary": summary,
+            "sources": sources,
+            "confidence": confidence,
+            "crawled_content_count": len(crawled_content),
+            "deep_crawl_results": {
+                "attempted": len(relevant_urls),
+                "successful": len(sources),
+                "total_crawled": deep_crawl_results.get("total_crawled", 0) if deep_crawl_results else 0
+            },
+            "recommendations": recommendations
         }
-
-    def _calculate_overall_confidence(
-        self,
-        total_sources: int,
-        credible_sources: int,
-        conflict_count: int,
-        gap_count: int
-    ) -> float:
-        """Calculate overall confidence score."""
-        if total_sources == 0:
-            return 0.0
-
-        # Base confidence from credible sources ratio
-        base_confidence = credible_sources / total_sources
-
-        # Penalize for conflicts
-        conflict_penalty = min(conflict_count * 0.1, 0.3)
-
-        # Penalize for gaps
-        gap_penalty = min(gap_count * 0.05, 0.2)
-
-        confidence = base_confidence - conflict_penalty - gap_penalty
-        return max(0.0, min(1.0, confidence))
-
-    def _extract_domain(self, url: str) -> str:
-        """Extract domain from URL."""
-        try:
-            from urllib.parse import urlparse
-            parsed = urlparse(url)
-            domain = parsed.netloc.lower()
-
-            if domain.startswith("www."):
-                domain = domain[4:]
-
-            return domain
-        except Exception:
-            return ""
 
     async def should_handoff(
         self,
         context: AgentContext,
         result: AgentResult
     ) -> Optional[HandoffRequest]:
-        """Determine if validated results should be synthesized."""
+        """Determine if deep research should lead to report generation."""
         if not result.success:
             return None
 
-        # Handoff to synthesizer
+        # After deep research, handoff to report writer
         return HandoffRequest(
             from_agent=self.name,
-            to_agent="InformationSynthesizerAgent",
-            reason=HandoffReason.VALIDATION_NEEDED,
-            reason_description="Sources validated, synthesize findings",
-            context_summary=f"Validated {result.output.get('total_sources', 0)} sources",
+            to_agent="ReportWriterAgent",
+            reason=HandoffReason.WORKFLOW_NEXT,
+            reason_description="Deep research complete, generate report",
+            context_summary=f"Deep researched {result.output.get('gaps_researched', 0)} knowledge gaps",
             deliverables=await self.prepare_deliverables(context),
-            next_steps="Synthesize validated findings into coherent insights"
+            next_steps="Generate comprehensive research report"
         )

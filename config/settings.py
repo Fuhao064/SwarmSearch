@@ -131,11 +131,42 @@ class ResearchConfig:
 
 
 @dataclass
+class VectorStoreConfig:
+    """Vector store configuration."""
+    # ChromaDB 配置
+    persist_directory: str = "./data/vector_store"
+    collection_name: str = "swarmsearch_research"
+
+    # 嵌入配置
+    embedding_provider: str = "local"  # "local" 或 "llm"
+    local_embedding_model: str = "all-MiniLM-L6-v2"
+
+    # 搜索配置
+    default_top_k: int = 5
+    similarity_threshold: float = 0.7
+
+    def __post_init__(self):
+        # 从环境变量加载配置
+        persist_dir = os.getenv("VECTOR_STORE_DIR")
+        if persist_dir:
+            self.persist_directory = persist_dir
+
+        provider = os.getenv("EMBEDDING_PROVIDER")
+        if provider:
+            self.embedding_provider = provider
+
+        model = os.getenv("LOCAL_EMBEDDING_MODEL")
+        if model:
+            self.local_embedding_model = model
+
+
+@dataclass
 class AppConfig:
     """Application configuration."""
     search: SearchConfig
     llm: LLMConfig
     research: ResearchConfig
+    vector_store: VectorStoreConfig
 
     @classmethod
     def from_env(cls) -> "AppConfig":
@@ -143,7 +174,8 @@ class AppConfig:
         return cls(
             search=SearchConfig(),
             llm=LLMConfig(),
-            research=ResearchConfig()
+            research=ResearchConfig(),
+            vector_store=VectorStoreConfig()
         )
 
     @classmethod
@@ -152,5 +184,6 @@ class AppConfig:
         return cls(
             search=SearchConfig(),
             llm=LLMConfig.from_model_name(model_name),
-            research=ResearchConfig()
+            research=ResearchConfig(),
+            vector_store=VectorStoreConfig()
         )
