@@ -95,17 +95,21 @@ class ResearchConfig:
 
     @classmethod
     def from_env(cls) -> "ResearchConfig":
-        """Create configuration from environment variables."""
+        """Create configuration from environment variables and keys.json."""
         import os
         from ..utils.helpers import load_llm_config
 
-        # Try to load from keys.json if defined in env
-        provider = os.getenv("LLM_PROVIDER")
-        model_key = os.getenv("LLM_MODEL_KEY")
-        
-        config_data = {}
-        if provider and model_key:
-            config_data = load_llm_config(provider, model_key)
+        # Load from keys.json using LLM_PROVIDER and LLM_MODEL_KEY env vars
+        provider = os.getenv("LLM_PROVIDER", "alibaba")
+        model_key = os.getenv("LLM_MODEL_KEY", "qwen-flash")
+
+        config_data = load_llm_config(provider, model_key)
+
+        if not config_data:
+            print(f"Warning: Could not load config for {provider}/{model_key}, using defaults")
+            config_data = {}
+        else:
+            print(f"Loaded LLM config from keys.json: {provider}/{model_key}")
 
         return cls(
             max_iterations=int(os.getenv("RESEARCH_MAX_ITERATIONS", "5")),
@@ -113,7 +117,7 @@ class ResearchConfig:
             min_confidence_score=float(os.getenv("RESEARCH_MIN_CONFIDENCE", "0.7")),
             enable_recursion=os.getenv("RESEARCH_ENABLE_RECURSION", "True").lower() == "true",
             max_depth=int(os.getenv("RESEARCH_MAX_DEPTH", "2")),
-            search_timeout=int(os.getenv("SEARCH_TIMEOUT", "30")),
+            search_timeout=int(os.getenv("RESEARCH_SEARCH_TIMEOUT", os.getenv("SEARCH_TIMEOUT", "30"))),
             llm_model=config_data.get("model_name") or os.getenv("LLM_MODEL", "gpt-4o-mini"),
             temperature=float(os.getenv("LLM_TEMPERATURE", "0.7")),
             openai_api_key=config_data.get("api_key") or os.getenv("OPENAI_API_KEY"),

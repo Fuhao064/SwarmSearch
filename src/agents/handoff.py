@@ -9,7 +9,7 @@ import uuid
 
 from .base import (
     HandoffRequest, HandoffResult, HandoffReason,
-    AgentContext, BaseAgent
+    BaseAgent
 )
 
 

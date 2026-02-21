@@ -4,10 +4,10 @@ from typing import Dict, Any, List, Optional, Type
 import asyncio
 from datetime import datetime
 
-from ..agents.base import BaseAgent, AgentContext, AgentResult
+from ..agents.base import BaseAgent, AgentResult
+from ..agents.context import AgentContext
 from ..agents.handoff import HandoffManager
 from ..agents.shared_memory import SharedMemory
-from ..agents.context import ResearchFinding
 
 
 class SwarmManager:
@@ -173,7 +173,7 @@ class SwarmManager:
                 "final_report",
                 "ReportWriterAgent",
                 None
-            )
+            ) or {}
 
             # Mark session as complete
             self.active_research[session_id]["status"] = "completed"

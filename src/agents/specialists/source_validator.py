@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from datetime import datetime
 import re
 
-from ..base import BaseAgent, AgentContext, AgentResult, AgentCapability, HandoffRequest, HandoffReason
-from ..context import ResearchFinding
+from ..base import BaseAgent, AgentResult, AgentCapability, HandoffRequest, HandoffReason
+from ..context import AgentContext, ResearchFinding
 
 
 @dataclass

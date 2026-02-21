@@ -8,6 +8,7 @@ from .helpers import (
     merge_dicts,
     Timer,
 )
+from .report_formatter import ReportFormatter
 
 __all__ = [
     "retry_on_error",
@@ -16,4 +17,5 @@ __all__ = [
     "gather_with_concurrency",
     "merge_dicts",
     "Timer",
+    "ReportFormatter",
 ]

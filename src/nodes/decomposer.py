@@ -29,10 +29,24 @@ class QueryDecomposer:
         Returns:
             Updated state with sub-queries
         """
-        if state.sub_queries:
-            # Already decomposed
+        # 如果已经分解过且没有新的gaps需要处理，直接返回
+        if state.sub_queries and not state.metadata.get("has_gaps", False):
+            # 确保 active_queries 被清空，因为所有查询都已处理
+            state.active_queries = []
             return state
 
+        # 第一次迭代或需要深度探索
+        if state.iteration == 0 and not state.sub_queries:
+            # 初始分解
+            state = await self._initial_decompose(state)
+        else:
+            # 深度探索 - 从 gaps 创建子查询
+            state = await self._deep_dive_decompose(state)
+
+        return state
+
+    async def _initial_decompose(self, state: ResearchState) -> ResearchState:
+        """执行初始查询分解。"""
         prompt = ChatPromptTemplate.from_messages([
             ("system", """You are a research assistant specializing in breaking down complex queries into manageable sub-queries.
 Your task is to analyze the given research question and decompose it into {max_subqueries} focused sub-queries.
@@ -103,3 +117,25 @@ Output format: Return ONLY a JSON array of objects with 'query', 'purpose', and 
             state.active_queries = state.sub_queries.copy()
 
         return state
+
+    async def _deep_dive_decompose(self, state: ResearchState) -> ResearchState:
+        """执行深度探索分解（从gaps创建子查询）。"""
+        from ..nodes.evaluator import Evaluator
+        evaluator = Evaluator(self.config)
+        gaps = evaluator.identify_gaps(state)
+
+        if gaps:
+            print(f"Identified {len(gaps)} gaps for deep dive...")
+            state.sub_queries.extend(gaps)
+            state.active_queries = gaps
+            state.metadata["has_gaps"] = True
+        else:
+            print("No significant gaps identified.")
+            state.active_queries = []
+            state.metadata["has_gaps"] = False
+
+        return state
+
+    async def handle_recursive_decomposition(self, state: ResearchState) -> ResearchState:
+        """处理递归分解的包装方法。"""
+        return await self._deep_dive_decompose(state)

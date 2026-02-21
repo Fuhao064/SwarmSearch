@@ -6,9 +6,10 @@ from datetime import datetime
 import asyncio
 
 from .base import (
-    BaseAgent, AgentContext, AgentResult, AgentCapability,
+    BaseAgent, AgentResult, AgentCapability,
     HandoffRequest, HandoffReason
 )
+from .context import AgentContext
 from .handoff import HandoffManager
 from .shared_memory import SharedMemory
 

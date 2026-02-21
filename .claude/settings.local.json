@@ -1,11 +1,9 @@
 {
   "permissions": {
     "allow": [
-      "WebSearch",
-      "all",
-      "WebFetch(domain:github.com)",
-      "WebFetch(domain:langchain-ai.github.io)",
-      "Bash(ls:*)"
+      "Bash(git checkout:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)"
     ]
   }
 }

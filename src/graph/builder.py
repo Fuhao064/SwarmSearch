@@ -28,63 +28,64 @@ class ResearchGraphBuilder:
 
     def _create_decompose_node(self):
         """Create the query decomposition node."""
-        async def decompose_node(state: ResearchState) -> Dict[str, Any]:
+        async def decompose_node(state: ResearchState) -> ResearchState:
             print(f"\n{'='*50}")
             print(f"Iteration {state.iteration + 1}/{state.max_iterations}")
             print(f"{'='*50}")
 
-            if state.iteration == 0:
+            if state.iteration == 0 and not state.sub_queries:
+                # 第一次迭代，执行初始分解
                 print("Decomposing query...")
                 state = await self.decomposer.decompose(state)
                 print(f"Created {len(state.sub_queries)} sub-queries")
             else:
-                # Handle recursive research - create sub-queries from gaps
-                from ..nodes.evaluator import Evaluator
-                evaluator = Evaluator(self.config)
-                gaps = evaluator.identify_gaps(state)
+                # 后续迭代：处理递归研究 - 从 gaps 创建子查询
+                print("Checking for research gaps...")
+                state = await self.decomposer.handle_recursive_decomposition(state)
 
-                if gaps:
-                    print(f"Identified {len(gaps)} gaps for deep dive...")
-                    state.sub_queries.extend(gaps)
-                    state.active_queries = gaps
-                else:
-                    print("No significant gaps identified.")
-
-            state.iteration += 1
+            # 设置当前阶段为 decompose，表示已完成分解阶段
+            state.metadata["current_phase"] = "decompose"
             return state
 
         return decompose_node
 
     def _create_search_node(self):
         """Create the search execution node."""
-        async def search_node(state: ResearchState) -> Dict[str, Any]:
+        async def search_node(state: ResearchState) -> ResearchState:
             state = await self.search_executor.execute(state)
+            state.metadata["current_phase"] = "search"
             return state
 
         return search_node
 
     def _create_synthesize_node(self):
         """Create the synthesis node."""
-        async def synthesize_node(state: ResearchState) -> Dict[str, Any]:
+        async def synthesize_node(state: ResearchState) -> ResearchState:
             state = await self.synthesizer.synthesize(state)
+            state.metadata["current_phase"] = "synthesize"
             return state
 
         return synthesize_node
 
     def _create_evaluate_node(self):
         """Create the evaluation node."""
-        async def evaluate_node(state: ResearchState) -> Dict[str, Any]:
+        async def evaluate_node(state: ResearchState) -> ResearchState:
             state, decision = await self.evaluator.evaluate(state)
             # Store decision in state metadata
             state.metadata["decision"] = decision
+            # 在完成一个完整周期后增加迭代计数
+            state.iteration += 1
+            # 设置当前阶段为 evaluate
+            state.metadata["current_phase"] = "evaluate"
             return state
 
         return evaluate_node
 
     def _create_finalize_node(self):
         """Create the finalization node."""
-        async def finalize_node(state: ResearchState) -> Dict[str, Any]:
+        async def finalize_node(state: ResearchState) -> ResearchState:
             state = await self.finalizer.finalize(state)
+            state.metadata["current_phase"] = "finalize"
             return state
 
         return finalize_node
@@ -97,23 +98,55 @@ class ResearchGraphBuilder:
 
         # Check iteration limit
         if state.iteration >= state.max_iterations:
+            print(f"Max iterations ({state.max_iterations}) reached. Finalizing...")
             return "finalize"
 
         # Check confidence threshold
         if state.confidence_score >= self.config.min_confidence_score:
+            print(f"Confidence threshold ({self.config.min_confidence_score}) met. Finalizing...")
             return "finalize"
 
-        # Determine next step based on current state
-        if state.metadata.get("decision") == "deep_dive":
-            return "decompose"  # Create more sub-queries
-        elif not state.active_queries and not state.sub_queries:
-            return "decompose"  # Need to decompose first
-        elif state.active_queries:
-            return "search"  # Have queries to search
-        elif any(sq.completed and sq.results for sq in state.sub_queries):
-            return "synthesize"  # Have results to synthesize
-        else:
-            return "evaluate"  # Time to evaluate progress
+        # Get current phase to determine next step
+        current_phase = state.metadata.get("current_phase", "init")
+        decision = state.metadata.get("decision", "continue")
+
+        # Phase-based routing
+        if current_phase == "init":
+            # Starting point - need to decompose
+            return "decompose"
+
+        elif current_phase == "decompose":
+            # Just finished decomposing, need to search
+            if state.active_queries:
+                return "search"
+            else:
+                # No active queries to search, skip to evaluate
+                return "evaluate"
+
+        elif current_phase == "search":
+            # Just finished searching, need to synthesize
+            return "synthesize"
+
+        elif current_phase == "synthesize":
+            # Just finished synthesizing, need to evaluate
+            return "evaluate"
+
+        elif current_phase == "evaluate":
+            # Just finished evaluating, check decision
+            if decision == "finalize":
+                return "finalize"
+            elif decision == "deep_dive":
+                # Reset decision to avoid loop
+                state.metadata["decision"] = "continue"
+                return "decompose"
+            else:  # continue
+                # Continue with another iteration
+                # Reset decision for next cycle
+                state.metadata["decision"] = "continue"
+                return "decompose"
+
+        # Default fallback
+        return "finalize"
 
     def build(self) -> StateGraph:
         """Build the research workflow graph."""

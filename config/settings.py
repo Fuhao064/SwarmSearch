@@ -44,6 +44,7 @@ class SearchConfig:
     """Search API configuration."""
     tavily_api_key: Optional[str] = None
     serper_api_key: Optional[str] = None
+    duckduckgo_enabled: bool = True
     max_search_results: int = 5
     search_timeout: int = 30
 
@@ -52,6 +53,9 @@ class SearchConfig:
             self.tavily_api_key = os.getenv("TAVILY_API_KEY")
         if self.serper_api_key is None:
             self.serper_api_key = os.getenv("SERPER_API_KEY")
+        # Check if DuckDuckGo is disabled via env var
+        duckduckgo_disabled = os.getenv("DUCKDUCKGO_DISABLED", "").lower() in ("true", "1", "yes")
+        self.duckduckgo_enabled = not duckduckgo_disabled
 
 
 @dataclass

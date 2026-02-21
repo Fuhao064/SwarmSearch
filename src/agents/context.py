@@ -3,6 +3,7 @@
 from typing import Dict, Any, List, Optional, Set
 from dataclasses import dataclass, field
 from datetime import datetime
+import asyncio
 import copy
 
 from .shared_memory import SharedMemory
@@ -95,27 +96,19 @@ class AgentContext:
         self.metadata = metadata or {}
         self.agent_start_time = datetime.now()
 
-        # Load from shared memory
-        self._load_state()
+        # Initialize state (async loading done in load_async())
+        self._findings: List[ResearchFinding] = []
+        self._handoff_history: List[Dict[str, Any]] = []
 
     def _load_state(self):
         """Load state from shared memory."""
-        # Load findings
-        findings_data = asyncio.get_event_loop().run_until_complete(
-            self.shared_memory.read("findings", self.agent_name, [])
-        ) if not asyncio.get_event_loop().is_running() else []
-
-        if asyncio.get_event_loop().is_running():
-            import asyncio
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                # We're in async context, can't use run_until_complete
-                self._findings: List[ResearchFinding] = []
-            else:
-                self._findings = [
-                    ResearchFinding.from_dict(f) for f in findings_data
-                ]
+        loop = asyncio.get_event_loop()
+        if loop.is_running():
+            self._findings = []
         else:
+            findings_data = loop.run_until_complete(
+                self.shared_memory.read("findings", self.agent_name, [])
+            )
             self._findings = [
                 ResearchFinding.from_dict(f) for f in findings_data
             ]

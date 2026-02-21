@@ -6,6 +6,16 @@ from typing import List, Optional, Dict, Any
 from dataclasses import dataclass
 import aiohttp
 
+try:
+    from ddgs import DDGS
+    DUCKDUCKGO_AVAILABLE = True
+except ImportError:
+    try:
+        from duckduckgo_search import DDGS
+        DUCKDUCKGO_AVAILABLE = True
+    except ImportError:
+        DUCKDUCKGO_AVAILABLE = False
+
 
 @dataclass
 class SearchResult:
@@ -139,6 +149,48 @@ class SerperSearchTool(BaseSearchTool):
             return []
 
 
+class DuckDuckGoSearchTool(BaseSearchTool):
+    """DuckDuckGo search integration (free, no API key required)."""
+
+    def __init__(self, api_key: Optional[str] = None):
+        super().__init__(api_key)
+        if not DUCKDUCKGO_AVAILABLE:
+            raise ValueError(
+                "ddgs package not installed. "
+                "Install it with: pip install ddgs"
+            )
+
+    async def search(self, query: str, num_results: int = 5) -> List[SearchResult]:
+        """Perform DuckDuckGo search."""
+        try:
+            # Run synchronous DDGS in thread pool to keep it async
+            loop = asyncio.get_event_loop()
+
+            def _search():
+                with DDGS() as ddgs:
+                    return list(ddgs.text(query=query, max_results=num_results))
+
+            items = await loop.run_in_executor(None, _search)
+
+            results = []
+            for item in items:
+                result = SearchResult(
+                    title=item.get("title", ""),
+                    url=item.get("href", ""),
+                    snippet=item.get("body", ""),
+                    content=item.get("body", ""),
+                    source_type="web",
+                    relevance_score=0.7
+                )
+                results.append(result)
+
+            return results
+
+        except Exception as e:
+            print(f"DuckDuckGo search error: {e}")
+            return []
+
+
 class SearchManager:
     """Manager for handling multiple search tools."""
 
@@ -164,6 +216,14 @@ class SearchManager:
         except ValueError:
             print("Serper API key not found, skipping Serper initialization.")
 
+        # Try to initialize DuckDuckGo (no API key needed)
+        try:
+            duckduckgo = DuckDuckGoSearchTool()
+            self.tools["duckduckgo"] = duckduckgo
+            print("DuckDuckGo search tool initialized.")
+        except ValueError as e:
+            print(f"DuckDuckGo not available: {e}")
+
     async def search(
         self,
         query: str,
@@ -176,19 +236,26 @@ class SearchManager:
         Args:
             query: Search query
             num_results: Number of results to return
-            preferred_tool: Preferred search tool (tavily/serper)
+            preferred_tool: Preferred search tool (tavily/serper/duckduckgo)
 
         Returns:
             List of search results
         """
         if not self.tools:
-            raise RuntimeError("No search tools available. Please set TAVILY_API_KEY or SERPER_API_KEY.")
+            raise RuntimeError(
+                "No search tools available. "
+                "Please set TAVILY_API_KEY or SERPER_API_KEY, "
+                "or install duckduckgo-search for free search."
+            )
 
         # Determine which tool to use
         tool_name = preferred_tool
         if tool_name not in self.tools:
-            # Use first available tool
-            tool_name = list(self.tools.keys())[0]
+            # Prefer DuckDuckGo if available, otherwise use first available tool
+            if "duckduckgo" in self.tools:
+                tool_name = "duckduckgo"
+            else:
+                tool_name = list(self.tools.keys())[0]
 
         tool = self.tools[tool_name]
         return await tool.search(query, num_results)

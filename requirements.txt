@@ -18,10 +18,14 @@ pydantic>=2.5.0
 # Environment management
 python-dotenv>=1.0.0
 
+# Markdown support for report formatting
+markdown>=3.5.0
+
 # Optional dependencies for enhanced functionality
 # Uncomment as needed
 # serpapi>=1.0.0  # Alternative search API
-# duckduckgo-search>=3.9.0  # Free search alternative
+ddgs>=9.0.0  # Free search alternative (DuckDuckGo)
+# weasyprint>=60.0  # For PDF export
 
 # Development dependencies (optional)
 # pytest>=7.4.0
