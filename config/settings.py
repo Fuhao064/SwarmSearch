@@ -44,6 +44,8 @@ class SearchConfig:
     """Search API configuration."""
     tavily_api_key: Optional[str] = None
     serper_api_key: Optional[str] = None
+    baidu_enabled: bool = True
+    sogou_enabled: bool = True
     duckduckgo_enabled: bool = True
     max_search_results: int = 5
     search_timeout: int = 30
@@ -90,6 +92,8 @@ def get_search_config() -> SearchConfig:
             return SearchConfig(
                 tavily_api_key=search_config.get("tavily_api_key"),
                 serper_api_key=search_config.get("serper_api_key"),
+                baidu_enabled=search_config.get("baidu_enabled", True),
+                sogou_enabled=search_config.get("sogou_enabled", True),
                 duckduckgo_enabled=search_config.get("duckduckgo_enabled", True),
                 max_search_results=search_config.get("max_search_results", 5),
                 search_timeout=search_config.get("search_timeout", 30),
@@ -99,6 +103,8 @@ def get_search_config() -> SearchConfig:
     return SearchConfig(
         tavily_api_key=os.getenv("TAVILY_API_KEY"),
         serper_api_key=os.getenv("SERPER_API_KEY"),
+        baidu_enabled=os.getenv("BAIDU_ENABLED", "true").lower() == "true",
+        sogou_enabled=os.getenv("SOGOU_ENABLED", "true").lower() == "true",
         duckduckgo_enabled=os.getenv("DUCKDUCKGO_ENABLED", "true").lower() == "true",
         max_search_results=int(os.getenv("MAX_SEARCH_RESULTS", "5")),
         search_timeout=int(os.getenv("SEARCH_TIMEOUT", "30")),

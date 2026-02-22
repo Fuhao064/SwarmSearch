@@ -106,6 +106,19 @@ def _set_env(name: str, value: Optional[str], overwrite: bool) -> None:
         os.environ[name] = value
 
 
+def _set_bool_env(name: str, value: Any, overwrite: bool) -> None:
+    if value is None:
+        return
+    if isinstance(value, bool):
+        bool_value = value
+    else:
+        normalized = str(value).strip().lower()
+        if normalized not in {"true", "false", "1", "0", "yes", "no", "on", "off"}:
+            return
+        bool_value = normalized in {"true", "1", "yes", "on"}
+    _set_env(name, "true" if bool_value else "false", overwrite)
+
+
 def apply_keys_to_env(
     keys: Dict[str, Any],
     provider: Optional[str] = None,
@@ -145,6 +158,9 @@ def apply_keys_to_env(
         serper_key = search_cfg.get("serper_api_key") or search_cfg.get("serper")
         _set_env("TAVILY_API_KEY", tavily_key, overwrite)
         _set_env("SERPER_API_KEY", serper_key, overwrite)
+        _set_bool_env("BAIDU_ENABLED", search_cfg.get("baidu_enabled"), overwrite)
+        _set_bool_env("SOGOU_ENABLED", search_cfg.get("sogou_enabled"), overwrite)
+        _set_bool_env("DUCKDUCKGO_ENABLED", search_cfg.get("duckduckgo_enabled"), overwrite)
 
     return resolved_provider, resolved_model_key
 

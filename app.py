@@ -57,27 +57,27 @@ class Colors:
 
 
 class Icons:
-    """图标定义"""
-    BEE = '🐝'
-    SEARCH = '🔍'
-    BOOK = '📚'
-    LIGHTBULB = '💡'
-    CHECK = '✓'
-    CROSS = '✗'
-    STAR = '★'
-    ARROW = '→'
-    GEAR = '⚙️'
-    CLOCK = '⏱️'
-    CHART = '📊'
-    FOLDER = '📁'
-    WRENCH = '🔧'
-    WARNING = '⚠️'
-    INFO = 'ℹ️'
+    """图标定义 (ASCII 版本，兼容 Windows GBK 终端)"""
+    BEE = '[*]'
+    SEARCH = '[?]'
+    BOOK = '[#]'
+    LIGHTBULB = '[!]'
+    CHECK = '[+]'
+    CROSS = '[x]'
+    STAR = '[*]'
+    ARROW = '->'
+    GEAR = '[o]'
+    CLOCK = '[t]'
+    CHART = '[%]'
+    FOLDER = '[f]'
+    WRENCH = '[w]'
+    WARNING = '[!]'
+    INFO = '[i]'
 
 
 def clear_screen():
-    """清空屏幕"""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    """清空屏幕 - 使用ANSI转义码避免os.system开销"""
+    print('\033[2J\033[H', end='', flush=True)
 
 
 def print_separator(char='─', length=80, color=Colors.BRIGHT_CYAN):

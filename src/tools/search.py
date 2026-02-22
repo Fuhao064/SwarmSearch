@@ -4,12 +4,28 @@ import os
 import asyncio
 import urllib.parse
 import socket
+import re
+import html
+import json
 from functools import wraps
 from typing import List, Optional, Dict, Any, Callable, TypeVar
 from dataclasses import dataclass, field
+from urllib.parse import urlparse
 import aiohttp
 
 T = TypeVar('T')
+
+
+DEFAULT_SEARCH_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/124.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    "Connection": "keep-alive",
+}
 
 
 def async_retry(
@@ -55,6 +71,8 @@ def async_retry(
 # DNS resolver helper for Windows compatibility
 def _configure_aiohttp_session() -> aiohttp.ClientSession:
     """Create an aiohttp session with DNS configuration for Windows compatibility."""
+    trust_env = os.getenv("AIOHTTP_TRUST_ENV", "true").lower() == "true"
+
     # Use a custom connector with DNS settings
     connector = None
 
@@ -76,8 +94,103 @@ def _configure_aiohttp_session() -> aiohttp.ClientSession:
             connector = None
 
     if connector:
-        return aiohttp.ClientSession(connector=connector)
-    return aiohttp.ClientSession()
+        return aiohttp.ClientSession(connector=connector, trust_env=trust_env)
+    return aiohttp.ClientSession(trust_env=trust_env)
+
+
+def _decode_html_body(raw: bytes, charset: Optional[str]) -> str:
+    """Decode HTML bytes with resilient fallbacks for CN websites."""
+    candidates = [charset, "utf-8", "gb18030", "gbk"]
+    for encoding in candidates:
+        if not encoding:
+            continue
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="ignore")
+
+
+def _clean_html_text(value: str) -> str:
+    """Remove tags and normalize whitespace."""
+    text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", value)
+    text = re.sub(r"(?is)<[^>]+>", " ", text)
+    text = html.unescape(text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def _is_likely_navigation_text(title: str) -> bool:
+    normalized = title.strip().lower()
+    if not normalized:
+        return True
+
+    blocked_tokens = (
+        "返回首页",
+        "意见反馈",
+        "免责声明",
+        "企业推广",
+        "关于搜狗",
+        "登录",
+        "注册",
+        "帮助",
+        "setting",
+        "feedback",
+    )
+    return any(token in normalized for token in blocked_tokens)
+
+
+def _extract_results_from_anchors(
+    page_html: str,
+    num_results: int,
+    source_type: str,
+    relevance_score: float = 0.65,
+    blocked_domains: Optional[List[str]] = None,
+) -> List["SearchResult"]:
+    """Extract generic search results from anchor tags."""
+    blocked_domains = blocked_domains or []
+    anchor_pattern = re.compile(
+        r'<a\b[^>]*href=["\'](?P<url>https?://[^"\']+)["\'][^>]*>(?P<title>.*?)</a>',
+        re.IGNORECASE | re.DOTALL,
+    )
+
+    results: List[SearchResult] = []
+    seen_urls = set()
+    for match in anchor_pattern.finditer(page_html):
+        url = html.unescape(match.group("url")).strip()
+        if not url or url in seen_urls:
+            continue
+
+        domain = urlparse(url).netloc.lower()
+        if any(blocked in domain for blocked in blocked_domains):
+            continue
+
+        title = _clean_html_text(match.group("title"))
+        if len(title) < 3 or _is_likely_navigation_text(title):
+            continue
+
+        # Use nearby context as snippet, then fall back to title.
+        context = page_html[match.end(): match.end() + 450]
+        snippet = _clean_html_text(context)[:220]
+        if not snippet:
+            snippet = title
+
+        seen_urls.add(url)
+        results.append(
+            SearchResult(
+                title=title[:120],
+                url=url,
+                snippet=snippet,
+                content=snippet,
+                source_type=source_type,
+                relevance_score=relevance_score,
+            )
+        )
+
+        if len(results) >= num_results:
+            break
+
+    return results
 
 
 @dataclass
@@ -262,7 +375,9 @@ class DuckDuckGoSearchTool(BaseSearchTool):
                 )
             ) as response:
                 response.raise_for_status()
-                data = await response.json()
+                data = await response.json(content_type=None)
+                if not isinstance(data, dict):
+                    return []
 
                 results = []
 
@@ -351,6 +466,260 @@ class DuckDuckGoSearchTool(BaseSearchTool):
             return []
 
 
+class BaiduSearchTool(BaseSearchTool):
+    """Baidu web search integration (free, no API key required)."""
+
+    API_URL = "http://www.baidu.com/s"
+
+    def __init__(self, api_key: Optional[str] = None):
+        super().__init__(api_key)
+        self._langchain_wrapper = None
+        self._init_langchain_wrapper()
+
+    def _init_langchain_wrapper(self) -> None:
+        """
+        Try old langchain-community Baidu wrapper first.
+
+        Recent langchain-community versions no longer include this wrapper,
+        so we gracefully fall back to direct HTTP scraping.
+        """
+        use_wrapper = os.getenv("BAIDU_USE_LANGCHAIN_WRAPPER", "true").lower() == "true"
+        if not use_wrapper:
+            return
+
+        candidate_paths = (
+            ("langchain_community.utilities", "BaiduSearchAPIWrapper"),
+            ("langchain.utilities", "BaiduSearchAPIWrapper"),
+        )
+        for module_name, class_name in candidate_paths:
+            try:
+                module = __import__(module_name, fromlist=[class_name])
+                wrapper_cls = getattr(module, class_name)
+                self._langchain_wrapper = wrapper_cls()
+                print(f"Baidu wrapper enabled via {module_name}.{class_name}.")
+                return
+            except Exception:
+                continue
+
+    def _parse_with_langchain(self, query: str, num_results: int) -> List[SearchResult]:
+        if not self._langchain_wrapper:
+            return []
+
+        try:
+            raw_items = self._langchain_wrapper.results(query, num_results)
+        except Exception:
+            try:
+                raw = self._langchain_wrapper.run(query)
+                if isinstance(raw, str) and raw.strip():
+                    return [
+                        SearchResult(
+                            title=f"Baidu: {query}",
+                            url="https://www.baidu.com/",
+                            snippet=raw[:240],
+                            content=raw[:240],
+                            source_type="baidu",
+                            relevance_score=0.55,
+                        )
+                    ]
+            except Exception:
+                return []
+            return []
+
+        if not isinstance(raw_items, list):
+            return []
+
+        results: List[SearchResult] = []
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("link") or item.get("url") or "").strip()
+            title = str(item.get("title") or "").strip()
+            snippet = str(item.get("snippet") or item.get("content") or "").strip()
+            if not url or not title:
+                continue
+            if not snippet:
+                snippet = title
+            results.append(
+                SearchResult(
+                    title=title[:120],
+                    url=url,
+                    snippet=snippet[:240],
+                    content=snippet[:240],
+                    source_type="baidu",
+                    relevance_score=0.7,
+                )
+            )
+            if len(results) >= num_results:
+                break
+
+        return results
+
+    @async_retry(retries=2, delay=1.0, exceptions=(asyncio.TimeoutError, aiohttp.ClientError))
+    async def search(self, query: str, num_results: int = 5) -> List[SearchResult]:
+        """Perform Baidu search."""
+        if self._langchain_wrapper:
+            wrapped_results = await asyncio.to_thread(self._parse_with_langchain, query, num_results)
+            if wrapped_results:
+                return wrapped_results
+
+        session = await self._get_session()
+        timeout_seconds = int(float(os.getenv("SEARCH_TIMEOUT", "15")))
+        params = {
+            "wd": query,
+            "rn": max(1, min(num_results, 20)),
+            "ie": "utf-8",
+            "tn": "baidurt",
+        }
+
+        try:
+            async with session.get(
+                self.API_URL,
+                params=params,
+                headers=DEFAULT_SEARCH_HEADERS,
+                allow_redirects=True,
+                timeout=aiohttp.ClientTimeout(total=timeout_seconds),
+            ) as response:
+                response.raise_for_status()
+                raw_html = await response.read()
+                page_html = _decode_html_body(raw_html, response.charset)
+
+                if "百度安全验证" in page_html or "网络不给力，请稍后重试" in page_html:
+                    print("Baidu search blocked by anti-bot verification.")
+                    return []
+
+                # Prefer direct result entries from data-tools when available.
+                results: List[SearchResult] = []
+                seen_urls = set()
+                for match in re.finditer(r'data-tools=["\'](?P<data>\{.*?\})["\']', page_html, re.DOTALL):
+                    payload = html.unescape(match.group("data"))
+                    try:
+                        item = json.loads(payload)
+                    except json.JSONDecodeError:
+                        continue
+
+                    url = str(item.get("url") or item.get("link") or "").strip()
+                    title = _clean_html_text(str(item.get("title") or ""))
+                    if not url or not title or url in seen_urls:
+                        continue
+
+                    snippet_window = page_html[match.end(): match.end() + 450]
+                    snippet = _clean_html_text(snippet_window)[:220] or title
+                    seen_urls.add(url)
+                    results.append(
+                        SearchResult(
+                            title=title[:120],
+                            url=url,
+                            snippet=snippet,
+                            content=snippet,
+                            source_type="baidu",
+                            relevance_score=0.72,
+                        )
+                    )
+                    if len(results) >= num_results:
+                        break
+
+                if results:
+                    return results
+
+                anchor_results = _extract_results_from_anchors(
+                    page_html=page_html,
+                    num_results=num_results,
+                    source_type="baidu",
+                    relevance_score=0.68,
+                    blocked_domains=[
+                        "fanyi.baidu.com",
+                        "news.baidu.com",
+                        "help.baidu.com",
+                    ],
+                )
+                filtered = []
+                for item in anchor_results:
+                    lowered_url = item.url.lower()
+                    if (
+                        lowered_url in {"http://www.baidu.com/", "https://www.baidu.com/"}
+                        or "www.baidu.com/gaoji/preferences" in lowered_url
+                        or "www.baidu.com/cache/sethelp" in lowered_url
+                        or "www.baidu.com/index.php" in lowered_url
+                    ):
+                        continue
+                    filtered.append(item)
+                return (filtered or anchor_results)[:num_results]
+
+        except asyncio.TimeoutError:
+            print(f"Baidu search timeout: timed out after {timeout_seconds}s")
+            return []
+        except aiohttp.ClientError as e:
+            print(f"Baidu search error: {e}")
+            return []
+        except Exception as e:
+            print(f"Baidu search unexpected error: {e}")
+            return []
+
+
+class SogouSearchTool(BaseSearchTool):
+    """Sogou web search integration (free, no API key required)."""
+
+    API_URL = "https://www.sogou.com/web"
+
+    @async_retry(retries=2, delay=1.0, exceptions=(asyncio.TimeoutError, aiohttp.ClientError))
+    async def search(self, query: str, num_results: int = 5) -> List[SearchResult]:
+        """Perform Sogou search."""
+        session = await self._get_session()
+        timeout_seconds = int(float(os.getenv("SEARCH_TIMEOUT", "15")))
+        params = {
+            "query": query,
+            "num": max(1, min(num_results, 20)),
+            "ie": "utf8",
+        }
+        headers = {
+            **DEFAULT_SEARCH_HEADERS,
+            "Referer": "https://www.sogou.com/",
+        }
+
+        try:
+            async with session.get(
+                self.API_URL,
+                params=params,
+                headers=headers,
+                allow_redirects=True,
+                timeout=aiohttp.ClientTimeout(total=timeout_seconds),
+            ) as response:
+                response.raise_for_status()
+                raw_html = await response.read()
+                page_html = _decode_html_body(raw_html, response.charset)
+
+                if (
+                    "验证码用于确认这些请求" in page_html
+                    or "SourceVerifyCode" in page_html
+                    or "antispider" in page_html.lower()
+                ):
+                    print("Sogou search blocked by anti-bot verification.")
+                    return []
+
+                return _extract_results_from_anchors(
+                    page_html=page_html,
+                    num_results=num_results,
+                    source_type="sogou",
+                    relevance_score=0.66,
+                    blocked_domains=[
+                        "fankui.sogou.com",
+                        "corp.sogou.com",
+                        "fuwu.sogou.com",
+                        "www.miibeian.gov.cn",
+                    ],
+                )
+
+        except asyncio.TimeoutError:
+            print(f"Sogou search timeout: timed out after {timeout_seconds}s")
+            return []
+        except aiohttp.ClientError as e:
+            print(f"Sogou search error: {e}")
+            return []
+        except Exception as e:
+            print(f"Sogou search unexpected error: {e}")
+            return []
+
+
 class SearchManager:
     """Manager for handling multiple search tools."""
 
@@ -360,6 +729,10 @@ class SearchManager:
 
     def _init_tools(self):
         """Initialize available search tools."""
+        baidu_enabled = os.getenv("BAIDU_ENABLED", "true").lower() == "true"
+        sogou_enabled = os.getenv("SOGOU_ENABLED", "true").lower() == "true"
+        duckduckgo_enabled = os.getenv("DUCKDUCKGO_ENABLED", "true").lower() == "true"
+
         # Try to initialize Tavily
         try:
             tavily = TavilySearchTool()
@@ -376,13 +749,38 @@ class SearchManager:
         except ValueError:
             print("Serper API key not found, skipping Serper initialization.")
 
+        # Try to initialize Baidu (no API key needed)
+        if baidu_enabled:
+            try:
+                baidu = BaiduSearchTool()
+                self.tools["baidu"] = baidu
+                print("Baidu search tool initialized.")
+            except Exception as e:
+                print(f"Baidu search not available: {e}")
+        else:
+            print("Baidu search disabled via BAIDU_ENABLED=false.")
+
+        # Try to initialize Sogou (no API key needed)
+        if sogou_enabled:
+            try:
+                sogou = SogouSearchTool()
+                self.tools["sogou"] = sogou
+                print("Sogou search tool initialized.")
+            except Exception as e:
+                print(f"Sogou search not available: {e}")
+        else:
+            print("Sogou search disabled via SOGOU_ENABLED=false.")
+
         # Try to initialize DuckDuckGo (no API key needed)
-        try:
-            duckduckgo = DuckDuckGoSearchTool()
-            self.tools["duckduckgo"] = duckduckgo
-            print("DuckDuckGo search tool initialized.")
-        except Exception as e:
-            print(f"DuckDuckGo not available: {e}")
+        if duckduckgo_enabled:
+            try:
+                duckduckgo = DuckDuckGoSearchTool()
+                self.tools["duckduckgo"] = duckduckgo
+                print("DuckDuckGo search tool initialized.")
+            except Exception as e:
+                print(f"DuckDuckGo not available: {e}")
+        else:
+            print("DuckDuckGo search disabled via DUCKDUCKGO_ENABLED=false.")
 
     async def search(
         self,
@@ -396,7 +794,7 @@ class SearchManager:
         Args:
             query: Search query
             num_results: Number of results to return
-            preferred_tool: Preferred search tool (tavily/serper/duckduckgo)
+            preferred_tool: Preferred search tool. If omitted, uses SEARCH_PREFERRED_TOOL (default: baidu).
 
         Returns:
             List of search results
@@ -405,18 +803,22 @@ class SearchManager:
             raise RuntimeError(
                 "No search tools available. "
                 "Please set TAVILY_API_KEY or SERPER_API_KEY, "
-                "or use DuckDuckGo (free, no API key required)."
+                "or enable Baidu/Sogou/DuckDuckGo (free, no API key required)."
             )
+
+        configured_preferred = preferred_tool or os.getenv("SEARCH_PREFERRED_TOOL", "baidu")
+        if configured_preferred:
+            configured_preferred = configured_preferred.strip().lower()
 
         # Build fallback order:
         # 1) preferred tool (if available)
         # 2) default priority tools
         # 3) any remaining tools
         fallback_order: List[str] = []
-        if preferred_tool in self.tools:
-            fallback_order.append(preferred_tool)
+        if configured_preferred in self.tools:
+            fallback_order.append(configured_preferred)
 
-        for name in ["tavily", "serper", "duckduckgo"]:
+        for name in ["baidu", "sogou", "tavily", "serper", "duckduckgo"]:
             if name in self.tools and name not in fallback_order:
                 fallback_order.append(name)
 

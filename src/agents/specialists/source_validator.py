@@ -224,6 +224,10 @@ Be thorough and skeptical - quality research depends on reliable sources."""
         """Validate a single source."""
         url = result.get("url", "")
         domain = self._extract_domain(url)
+        snippet = str(result.get("snippet", "") or "")
+        content = str(result.get("content", "") or "")
+        effective_text = (snippet.strip() or content.strip())
+        title = str(result.get("title", "") or "").strip()
 
         checks = {
             "has_https": url.startswith("https://"),
@@ -232,8 +236,8 @@ Be thorough and skeptical - quality research depends on reliable sources."""
                 indicator in url.lower()
                 for indicator in self.low_credibility_indicators
             ),
-            "has_content": len(result.get("snippet", "")) > 50,
-            "has_title": len(result.get("title", "")) > 0
+            "has_content": len(effective_text) > 50,
+            "has_title": len(title) > 0
         }
 
         # Calculate score

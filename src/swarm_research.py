@@ -150,7 +150,7 @@ class SwarmResearch:
         await self._initialize()
 
         if verbose:
-            print(f"\n🔍 Starting Swarm Research: {query[:60]}...")
+            print(f"\n[>] Starting Swarm Research: {query[:60]}...")
             print(f"   Max iterations: {max_iterations}")
             print(f"   Agents available: {len(self.swarm.agents)}")
             print(f"   Visualization: {'Enabled' if enable_visualization else 'Disabled'}")
@@ -220,25 +220,25 @@ class SwarmResearch:
                     }
 
                     if verbose:
-                        print(f"\n📊 Visualization files saved to: {visualization_output_dir}")
+                        print(f"\n[*] Visualization files saved to: {visualization_output_dir}")
                         for name, path in saved_files.items():
                             print(f"   - {name}: {path.name}")
 
             if verbose:
                 if response["status"] == "completed":
                     report = response["report"]
-                    print(f"\n✅ Research completed successfully!")
+                    print(f"\n[OK] Research completed successfully!")
                     print(f"   Iterations: {response['iterations']}")
                     print(f"   Word count: {report.get('word_count', 0):,}")
                     print(f"   Sections: {report.get('statistics', {}).get('sections_count', 0)}")
                 else:
-                    print(f"\n❌ Research failed: {response.get('error', 'Unknown error')}")
+                    print(f"\n[ERROR] Research failed: {response.get('error', 'Unknown error')}")
 
             return response
 
         except Exception as e:
             if verbose:
-                print(f"\n❌ Research failed with exception: {e}")
+                print(f"\n[ERROR] Research failed with exception: {e}")
                 import traceback
                 traceback.print_exc()
 

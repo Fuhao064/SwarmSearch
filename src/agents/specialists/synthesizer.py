@@ -3,6 +3,7 @@
 from typing import Dict, Any, List, Optional
 from datetime import datetime
 import re
+from urllib.parse import urlparse
 
 from ..base import BaseAgent, AgentResult, AgentCapability, HandoffRequest, HandoffReason
 from ..context import AgentContext, ResearchFinding
@@ -186,13 +187,22 @@ Be objective, thorough, and clearly distinguish facts from interpretations."""
             results = group.get("results", [])
 
             for result in results:
-                url = result.get("url", "")
-                all_sources.add(url)
+                url = str(result.get("url", "") or "").strip()
+                title = str(result.get("title", "") or "").strip()
+                snippet = str(result.get("snippet", "") or "").strip()
+                content = str(result.get("content", "") or "").strip()
+
+                effective_snippet = snippet or content[:500] or title
+                if not effective_snippet and not url:
+                    continue
+
+                if url:
+                    all_sources.add(url)
                 all_snippets.append({
                     "query": sub_query.get("query", ""),
                     "url": url,
-                    "title": result.get("title", ""),
-                    "snippet": result.get("snippet", ""),
+                    "title": title,
+                    "snippet": effective_snippet,
                     "relevance": result.get("relevance_score", 0)
                 })
 
@@ -389,6 +399,17 @@ Be objective, thorough, and clearly distinguish facts from interpretations."""
             })
 
         return gaps
+
+    def _extract_domain(self, url: str) -> str:
+        """Extract domain from URL."""
+        try:
+            parsed = urlparse(url)
+            domain = parsed.netloc.lower()
+            if domain.startswith("www."):
+                domain = domain[4:]
+            return domain
+        except Exception:
+            return ""
 
     def _generate_key_findings(
         self,

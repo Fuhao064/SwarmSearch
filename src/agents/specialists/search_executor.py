@@ -39,7 +39,7 @@ When given search tasks, you must:
 4. Identify gaps where additional search is needed
 5. Organize results by topic and relevance
 
-You have access to multiple search tools (Tavily, Serper) to maximize coverage.
+You have access to multiple search tools (Tavily, Serper, Baidu, Sogou, DuckDuckGo) to maximize coverage.
 Always return structured results with metadata about source, relevance, and quality.
 
 Be thorough - comprehensive search is the foundation of good research."""
@@ -259,8 +259,13 @@ Be thorough - comprehensive search is the foundation of good research."""
 
             # Execute search with timeout to prevent hanging in external providers.
             timeout_seconds = float(os.getenv("SEARCH_TIMEOUT", "6"))
+            preferred_tool = os.getenv("SEARCH_PREFERRED_TOOL", "baidu").strip().lower()
             results = await asyncio.wait_for(
-                self.search_manager.search(query, num_results),
+                self.search_manager.search(
+                    query=query,
+                    num_results=num_results,
+                    preferred_tool=preferred_tool or None
+                ),
                 timeout=timeout_seconds
             )
 
@@ -276,11 +281,20 @@ Be thorough - comprehensive search is the foundation of good research."""
 
     def _search_result_to_dict(self, result: SearchResult) -> Dict[str, Any]:
         """Convert SearchResult to dictionary."""
+        snippet = (result.snippet or "").strip()
+        content = (result.content or "").strip()
+        title = (result.title or "").strip()
+
+        if not snippet:
+            snippet = content[:280] if content else (title or "No summary available.")
+        if not content:
+            content = snippet
+
         return {
-            "title": result.title,
+            "title": title or "Untitled Result",
             "url": result.url,
-            "snippet": result.snippet,
-            "content": result.content,
+            "snippet": snippet,
+            "content": content,
             "source_type": result.source_type,
             "relevance_score": result.relevance_score,
             "crawled": result.crawled,
@@ -356,6 +370,8 @@ Be thorough - comprehensive search is the foundation of good research."""
                 if crawl_result.success and crawl_result.content:
                     result.content = crawl_result.content
                     crawl_success_count += 1
+                elif crawl_result.snippet and not result.content:
+                    result.content = crawl_result.snippet
 
             enhanced_results.append(result)
 

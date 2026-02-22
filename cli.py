@@ -270,6 +270,12 @@ async def run_research(args) -> int:
             for fmt, path in saved.items():
                 print(f"- {fmt}: {path}")
 
+    # 设置 UTF-8 编码以支持 Windows 终端
+    import sys
+    if sys.platform == "win32":
+        import io
+        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
+
     if args.output == "markdown":
         print(report.get("markdown", ""))
     elif args.output == "html":

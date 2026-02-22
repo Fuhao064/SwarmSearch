@@ -2,6 +2,7 @@
 
 from typing import Dict, Any, List, Optional
 from datetime import datetime
+from urllib.parse import urlparse
 
 from ..base import BaseAgent, AgentResult, AgentCapability, HandoffRequest, HandoffReason
 from ..context import AgentContext, ResearchFinding
@@ -113,6 +114,13 @@ Output the complete report in markdown format, ready for presentation or publica
                 None
             )
 
+            # Get raw search results for evidence grounding
+            search_results = await self.shared_memory.read(
+                "search_results",
+                self.name,
+                []
+            )
+
             # Generate the report
             report = await self._generate_report(
                 context.query,
@@ -120,7 +128,8 @@ Output the complete report in markdown format, ready for presentation or publica
                 synthesis,
                 deep_research,
                 validations,
-                red_team_analysis
+                red_team_analysis,
+                search_results
             )
 
             # Store the report
@@ -179,9 +188,20 @@ Output the complete report in markdown format, ready for presentation or publica
         synthesis: Dict[str, Any],
         deep_research: Optional[Dict[str, Any]],
         validations: Dict[str, Any],
-        red_team_analysis: Optional[Dict[str, Any]] = None
+        red_team_analysis: Optional[Dict[str, Any]] = None,
+        search_results: Optional[List[Dict[str, Any]]] = None
     ) -> Dict[str, Any]:
         """Generate the research report."""
+        evidence_entries = self._extract_evidence_entries(search_results or [])
+        if not evidence_entries:
+            return self._generate_insufficient_data_report(
+                original_query=original_query,
+                findings=findings,
+                synthesis=synthesis,
+                deep_research=deep_research,
+                validations=validations,
+                red_team_analysis=red_team_analysis,
+            )
 
         # Build sections
         sections = []
@@ -200,11 +220,22 @@ Output the complete report in markdown format, ready for presentation or publica
             "content": self._generate_introduction(original_query)
         })
 
+        # Evidence Snapshot
+        sections.append({
+            "title": "Evidence Snapshot",
+            "content": self._generate_evidence_snapshot_section(evidence_entries)
+        })
+
         # Key Findings
         if findings:
             sections.append({
                 "title": "Key Findings",
                 "content": self._generate_key_findings_section(findings)
+            })
+        else:
+            sections.append({
+                "title": "Key Findings",
+                "content": self._generate_evidence_based_findings(evidence_entries)
             })
 
         # Analysis and Synthesis
@@ -456,6 +487,177 @@ This structured approach ensures that the findings presented are well-supported,
             content += "\n"
 
         return content
+
+    def _extract_evidence_entries(self, search_results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Extract normalized evidence entries from raw search results."""
+        entries: List[Dict[str, Any]] = []
+        seen = set()
+
+        for group in search_results:
+            query = str((group or {}).get("sub_query", {}).get("query", "") or "").strip()
+            for result in (group or {}).get("results", []):
+                url = str((result or {}).get("url", "") or "").strip()
+                title = str((result or {}).get("title", "") or "").strip()
+                snippet = str((result or {}).get("snippet", "") or "").strip()
+                content = str((result or {}).get("content", "") or "").strip()
+
+                text = snippet or (content[:320] if content else "") or title
+                if not text:
+                    continue
+
+                dedupe_key = (url, title, text[:120])
+                if dedupe_key in seen:
+                    continue
+                seen.add(dedupe_key)
+
+                domain = ""
+                if url:
+                    try:
+                        domain = urlparse(url).netloc.lower()
+                    except Exception:
+                        domain = ""
+
+                entries.append({
+                    "query": query,
+                    "url": url,
+                    "title": title or "Untitled Result",
+                    "snippet": text,
+                    "domain": domain,
+                    "relevance": float((result or {}).get("relevance_score", 0) or 0),
+                })
+
+        entries.sort(key=lambda x: x.get("relevance", 0), reverse=True)
+        return entries
+
+    def _generate_evidence_snapshot_section(self, evidence_entries: List[Dict[str, Any]]) -> str:
+        """Generate an evidence snapshot to ground the report in retrieved data."""
+        if not evidence_entries:
+            return "No retrievable source evidence was available."
+
+        unique_domains = {e.get("domain", "") for e in evidence_entries if e.get("domain")}
+        unique_queries = {e.get("query", "") for e in evidence_entries if e.get("query")}
+
+        content = "This section lists directly retrieved evidence snippets used in this report.\n\n"
+        content += f"- Evidence items: {len(evidence_entries)}\n"
+        content += f"- Unique domains: {len(unique_domains)}\n"
+        content += f"- Covered sub-queries: {len(unique_queries)}\n\n"
+
+        content += "### Sample Evidence\n\n"
+        for i, item in enumerate(evidence_entries[:12], 1):
+            title = item.get("title", "Untitled Result")
+            url = item.get("url", "")
+            snippet = item.get("snippet", "")[:220]
+            query = item.get("query", "")
+
+            if url:
+                content += f"{i}. **[{title}]({url})**\n"
+            else:
+                content += f"{i}. **{title}**\n"
+            if query:
+                content += f"   - Query: `{query}`\n"
+            content += f"   - Snippet: {snippet}\n\n"
+
+        return content
+
+    def _generate_evidence_based_findings(self, evidence_entries: List[Dict[str, Any]]) -> str:
+        """Generate conservative findings directly from evidence snippets."""
+        if not evidence_entries:
+            return (
+                "No evidence-based findings can be produced because no retrievable "
+                "content/snippets were available."
+            )
+
+        content = (
+            "No synthesized findings were available from upstream steps. "
+            "The following direct observations are extracted from retrieved source snippets:\n\n"
+        )
+
+        for i, item in enumerate(evidence_entries[:10], 1):
+            title = item.get("title", "Untitled Result")
+            snippet = item.get("snippet", "")[:200]
+            url = item.get("url", "")
+            content += f"**{i}. {title}**\n\n"
+            content += f"{snippet}\n\n"
+            if url:
+                content += f"*Source: {url}*\n\n"
+
+        content += (
+            "_Note: These are evidence excerpts, not fully validated conclusions. "
+            "Use the Source Analysis and confidence indicators before making decisions._"
+        )
+
+        return content
+
+    def _generate_insufficient_data_report(
+        self,
+        original_query: str,
+        findings: List[ResearchFinding],
+        synthesis: Dict[str, Any],
+        deep_research: Optional[Dict[str, Any]],
+        validations: Dict[str, Any],
+        red_team_analysis: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Generate a complete diagnostic report when evidence retrieval fails."""
+        sections = [
+            {
+                "title": "Executive Summary",
+                "content": (
+                    f"The research workflow completed for **{original_query}**, but no usable source "
+                    "content/snippets were retrieved. This report provides diagnostic details and "
+                    "actionable recovery steps instead of unsupported conclusions."
+                ),
+            },
+            {
+                "title": "Data Collection Status",
+                "content": (
+                    f"- Recorded findings in workflow: {len(findings)}\n"
+                    f"- Validated sources: {validations.get('total_sources', 0) if validations else 0}\n"
+                    f"- Credible sources: {validations.get('credible_sources', 0) if validations else 0}\n"
+                    f"- Synthesis confidence: {synthesis.get('overall_confidence', 0) if synthesis else 0:.0%}\n"
+                    f"- Deep research present: {'yes' if deep_research else 'no'}\n"
+                    f"- Red-team analysis present: {'yes' if red_team_analysis else 'no'}\n"
+                ),
+            },
+            {
+                "title": "Root Cause Notes",
+                "content": (
+                    "Likely causes include one or more of:\n\n"
+                    "1. Search engine anti-bot / verification page returned instead of result content.\n"
+                    "2. Crawler unavailable or parsing failed for returned pages.\n"
+                    "3. Upstream result objects had empty `snippet` and `content` fields.\n\n"
+                    "The system intentionally avoids fabricating conclusions when evidence is missing."
+                ),
+            },
+            {
+                "title": "Recovery Recommendations",
+                "content": (
+                    "1. Keep `SEARCH_PREFERRED_TOOL=baidu` and ensure search fallback remains enabled.\n"
+                    "2. Verify network/proxy environment so search requests return real result pages.\n"
+                    "3. If crawler is unstable, run with snippet-first mode and ensure parser fallbacks are active.\n"
+                    "4. Re-run the same query after confirming at least a few retrieved snippets are non-empty.\n"
+                ),
+            },
+        ]
+
+        markdown = f"# Research Report: {original_query}\n\n"
+        for section in sections:
+            markdown += f"## {section['title']}\n\n{section['content']}\n\n"
+
+        word_count = sum(len(section.get("content", "").split()) for section in sections)
+        return {
+            "title": f"Research Report: {original_query}",
+            "original_query": original_query,
+            "sections": sections,
+            "word_count": word_count,
+            "markdown": markdown,
+            "generation_timestamp": datetime.now().isoformat(),
+            "statistics": {
+                "total_findings": len(findings),
+                "synthesis_confidence": synthesis.get("overall_confidence", 0) if synthesis else 0,
+                "sections_count": len(sections),
+                "report_mode": "insufficient_data",
+            },
+        }
 
     def _generate_red_team_section(self, red_team_analysis: Dict[str, Any]) -> str:
         """Generate red team validation section."""
