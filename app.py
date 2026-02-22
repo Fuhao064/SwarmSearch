@@ -16,11 +16,11 @@ from pathlib import Path
 # 添加项目路径
 sys.path.insert(0, str(Path(__file__).parent))
 
-from dotenv import load_dotenv
-load_dotenv()
-
 from src.swarm_research import SwarmResearch
+from src.utils.env_loader import apply_keys_to_env, bootstrap_env, load_keys_json
 from src.utils.report_formatter import ReportFormatter
+
+bootstrap_env()
 
 
 # ==================== 终端颜色和样式 ====================
@@ -267,10 +267,11 @@ class SwarmSearchApp:
     """SwarmSearch 主应用"""
 
     def __init__(self):
+        self.keys_config = load_keys_json()
         self.settings = {
             'max_iterations': 15,
-            'provider': 'alibaba',
-            'model': 'qwen-flash',
+            'provider': os.getenv('LLM_PROVIDER', 'alibaba'),
+            'model': os.getenv('LLM_MODEL_KEY', 'qwen-flash'),
             'output_format': 'markdown'
         }
         self.history: List[Dict[str, Any]] = []
@@ -303,8 +304,12 @@ class SwarmSearchApp:
 
         try:
             # 设置环境变量
-            os.environ['LLM_PROVIDER'] = self.settings['provider']
-            os.environ['LLM_MODEL_KEY'] = self.settings['model']
+            apply_keys_to_env(
+                keys=self.keys_config,
+                provider=self.settings['provider'],
+                model_key=self.settings['model'],
+                overwrite=True,
+            )
 
             logger.info(f"使用模型: {self.settings['provider']}/{self.settings['model']}")
 

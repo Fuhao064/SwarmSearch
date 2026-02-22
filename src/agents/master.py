@@ -4,6 +4,7 @@ from typing import Dict, Any, List, Optional, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 import asyncio
+import os
 
 from .base import (
     BaseAgent, AgentResult, AgentCapability,
@@ -63,6 +64,7 @@ Available specialist agents:
 - SearchExecutorAgent: Executes searches across multiple sources
 - SourceValidatorAgent: Validates source credibility and information accuracy
 - InformationSynthesizerAgent: Integrates findings and identifies patterns
+- RedTeamAgent: Challenges and validates synthesized findings
 - DeepResearcherAgent: Performs recursive deep research on complex topics
 - ReportWriterAgent: Generates final comprehensive reports
 
@@ -82,6 +84,22 @@ Always track task completion and verify results before proceeding."""
         self.task_assignments: Dict[str, TaskAssignment] = {}
         self.research_plan: List[Dict[str, Any]] = []
         self.current_phase: str = "idle"
+
+    def _emit_progress(self, context: AgentContext, event: str, **payload):
+        """Emit progress event if callback exists in context metadata."""
+        progress_callback = context.metadata.get("progress_callback")
+        if not callable(progress_callback):
+            return
+        progress_payload = {
+            "event": event,
+            "timestamp": datetime.now().isoformat(),
+            "agent": self.name,
+            **payload,
+        }
+        try:
+            progress_callback(progress_payload)
+        except Exception:
+            pass
 
     def _register_capabilities(self):
         """Register Master Agent capabilities."""
@@ -207,14 +225,26 @@ Always track task completion and verify results before proceeding."""
             },
             {
                 "phase": 5,
-                "name": "deep_research",
-                "agent": "DeepResearcherAgent",
-                "description": "Deep research if needed",
+                "name": "red_team_validation",
+                "agent": "RedTeamAgent",
+                "description": "Red team validation of synthesized findings",
                 "dependencies": ["synthesis"],
-                "conditional": True
+                "conditional": True,
+                "config": {
+                    "max_debate_rounds": 2,
+                    "confidence_threshold": 0.7
+                }
             },
             {
                 "phase": 6,
+                "name": "deep_research",
+                "agent": "DeepResearcherAgent",
+                "description": "Deep research if needed",
+                "dependencies": ["red_team_validation"],
+                "conditional": True
+            },
+            {
+                "phase": 7,
                 "name": "report_writing",
                 "agent": "ReportWriterAgent",
                 "description": "Generate final report",
@@ -237,11 +267,15 @@ Always track task completion and verify results before proceeding."""
         completed_tasks = []
         failed_tasks = []
 
+        # Get configuration from metadata
+        enable_red_team = context.metadata.get("enable_red_team", True)
+
         for task_def in self.research_plan:
-            # Check if task should be skipped (conditional)
+            # Check if task should be skipped
             if task_def.get("conditional", False):
-                # For now, always run conditional tasks
-                pass
+                # Skip red team if disabled
+                if task_def.get("name") == "red_team_validation" and not enable_red_team:
+                    continue
 
             # Create task assignment
             task_id = f"task_{task_def['phase']}_{task_def['name']}"
@@ -254,6 +288,14 @@ Always track task completion and verify results before proceeding."""
             )
 
             self.task_assignments[task_id] = assignment
+            self._emit_progress(
+                context,
+                "task_started",
+                task_id=task_id,
+                task_name=task_def["name"],
+                target_agent=task_def["agent"],
+                phase=task_def["phase"],
+            )
 
             # Delegate to specialist agent via handoff
             try:
@@ -264,10 +306,25 @@ Always track task completion and verify results before proceeding."""
                 )
                 assignment.status = "completed"
                 completed_tasks.append(task_id)
+                self._emit_progress(
+                    context,
+                    "task_completed",
+                    task_id=task_id,
+                    task_name=task_def["name"],
+                    target_agent=task_def["agent"],
+                )
             except Exception as e:
                 assignment.status = "failed"
                 assignment.error = str(e)
                 failed_tasks.append(task_id)
+                self._emit_progress(
+                    context,
+                    "task_failed",
+                    task_id=task_id,
+                    task_name=task_def["name"],
+                    target_agent=task_def["agent"],
+                    error=str(e),
+                )
                 # Continue with next task even if one fails
 
         return {
@@ -313,6 +370,77 @@ Always track task completion and verify results before proceeding."""
 
         if not result.success:
             raise Exception(f"Handoff failed: {result.message}")
+
+        # Execute specialist after a successful handoff.
+        target_agent = self.handoff_manager.get_agent(target_agent_name)
+        if target_agent is None:
+            raise Exception(f"Target agent not available: {target_agent_name}")
+
+        original_agent_name = context.agent_name
+        original_task_meta = context.metadata.get("task_assignment")
+        original_phase_meta = context.metadata.get("research_plan_phase")
+
+        try:
+            context.agent_name = target_agent_name
+            context.metadata["task_assignment"] = deliverables["task_assignment"]
+            context.metadata["research_plan_phase"] = deliverables["research_plan_phase"]
+
+            assignment.started_at = datetime.now().isoformat()
+            self._emit_progress(
+                context,
+                "specialist_started",
+                task_id=assignment.task_id,
+                specialist=target_agent_name,
+            )
+            specialist_timeout = float(os.getenv("SPECIALIST_TIMEOUT", "45"))
+            specialist_result = await asyncio.wait_for(
+                target_agent.execute(context),
+                timeout=specialist_timeout,
+            )
+
+            if not specialist_result.success:
+                assignment.status = "failed"
+                assignment.error = specialist_result.message
+                self._emit_progress(
+                    context,
+                    "specialist_failed",
+                    task_id=assignment.task_id,
+                    specialist=target_agent_name,
+                    error=specialist_result.message,
+                )
+                raise Exception(
+                    f"{target_agent_name} execution failed: {specialist_result.message}"
+                )
+
+            assignment.result = specialist_result.output
+            assignment.completed_at = datetime.now().isoformat()
+            self._emit_progress(
+                context,
+                "specialist_completed",
+                task_id=assignment.task_id,
+                specialist=target_agent_name,
+                message=specialist_result.message,
+            )
+        except asyncio.TimeoutError:
+            assignment.status = "failed"
+            assignment.error = f"{target_agent_name} timed out"
+            self._emit_progress(
+                context,
+                "specialist_timeout",
+                task_id=assignment.task_id,
+                specialist=target_agent_name,
+            )
+            raise Exception(f"{target_agent_name} execution timed out")
+        finally:
+            context.agent_name = original_agent_name
+            if original_task_meta is None:
+                context.metadata.pop("task_assignment", None)
+            else:
+                context.metadata["task_assignment"] = original_task_meta
+            if original_phase_meta is None:
+                context.metadata.pop("research_plan_phase", None)
+            else:
+                context.metadata["research_plan_phase"] = original_phase_meta
 
         # Record handoff in context
         await context.record_handoff({

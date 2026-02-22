@@ -6,6 +6,7 @@ from .source_validator import SourceValidatorAgent
 from .synthesizer import InformationSynthesizerAgent
 from .deep_researcher import DeepResearcherAgent
 from .report_writer import ReportWriterAgent
+from .red_team_agent import RedTeamAgent
 
 __all__ = [
     "QueryAnalystAgent",
@@ -14,4 +15,5 @@ __all__ = [
     "InformationSynthesizerAgent",
     "DeepResearcherAgent",
     "ReportWriterAgent",
+    "RedTeamAgent",
 ]

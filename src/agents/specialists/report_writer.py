@@ -106,13 +106,21 @@ Output the complete report in markdown format, ready for presentation or publica
                 {}
             )
 
+            # Get red team analysis
+            red_team_analysis = await self.shared_memory.read(
+                "red_team_analysis",
+                self.name,
+                None
+            )
+
             # Generate the report
             report = await self._generate_report(
                 context.query,
                 findings,
                 synthesis,
                 deep_research,
-                validations
+                validations,
+                red_team_analysis
             )
 
             # Store the report
@@ -170,7 +178,8 @@ Output the complete report in markdown format, ready for presentation or publica
         findings: List[ResearchFinding],
         synthesis: Dict[str, Any],
         deep_research: Optional[Dict[str, Any]],
-        validations: Dict[str, Any]
+        validations: Dict[str, Any],
+        red_team_analysis: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """Generate the research report."""
 
@@ -181,7 +190,7 @@ Output the complete report in markdown format, ready for presentation or publica
         sections.append({
             "title": "Executive Summary",
             "content": self._generate_executive_summary(
-                original_query, findings, synthesis
+                original_query, findings, synthesis, red_team_analysis
             )
         })
 
@@ -205,6 +214,13 @@ Output the complete report in markdown format, ready for presentation or publica
                 "content": self._generate_synthesis_section(synthesis)
             })
 
+        # Red Team Validation
+        if red_team_analysis:
+            sections.append({
+                "title": "Red Team Validation",
+                "content": self._generate_red_team_section(red_team_analysis)
+            })
+
         # Deep Research Results
         if deep_research:
             sections.append({
@@ -222,13 +238,13 @@ Output the complete report in markdown format, ready for presentation or publica
         # Conclusions
         sections.append({
             "title": "Conclusions",
-            "content": self._generate_conclusions(findings, synthesis)
+            "content": self._generate_conclusions(findings, synthesis, red_team_analysis)
         })
 
         # Recommendations (if applicable)
         sections.append({
             "title": "Recommendations",
-            "content": self._generate_recommendations(findings, synthesis)
+            "content": self._generate_recommendations(findings, synthesis, red_team_analysis)
         })
 
         # Calculate word count
@@ -261,7 +277,8 @@ Output the complete report in markdown format, ready for presentation or publica
         self,
         original_query: str,
         findings: List[ResearchFinding],
-        synthesis: Dict[str, Any]
+        synthesis: Dict[str, Any],
+        red_team_analysis: Optional[Dict[str, Any]] = None
     ) -> str:
         """Generate executive summary."""
         summary = f"This report presents research findings on: **{original_query}**\n\n"
@@ -281,7 +298,17 @@ Output the complete report in markdown format, ready for presentation or publica
             if gaps:
                 summary += f"Research identified {len(gaps)} areas where additional investigation would be beneficial."
 
-            summary += f"\n\n**Overall Confidence:** {synthesis.get('overall_confidence', 0):.0%}"
+            original_confidence = synthesis.get("overall_confidence", 0)
+            summary += f"\n\n**Overall Confidence (Pre-Red Team):** {original_confidence:.0%}"
+
+        if red_team_analysis:
+            revised_confidence = red_team_analysis.get("revised_confidence", original_confidence if synthesis else 0)
+            challenged = red_team_analysis.get("challenged_findings", [])
+            biases = red_team_analysis.get("detected_biases", [])
+
+            summary += f"\n**Revised Confidence (Post-Red Team):** {revised_confidence:.0%}"
+            if challenged or biases:
+                summary += f"\n**Red Team Findings:** {len(challenged)} findings challenged, {len(biases)} potential biases identified"
 
         return summary
 
@@ -430,10 +457,101 @@ This structured approach ensures that the findings presented are well-supported,
 
         return content
 
+    def _generate_red_team_section(self, red_team_analysis: Dict[str, Any]) -> str:
+        """Generate red team validation section."""
+        if not red_team_analysis:
+            return "No red team validation was performed."
+
+        content = "### Red Team Analysis Overview\n\n"
+
+        # Confidence comparison
+        original_confidence = red_team_analysis.get("original_confidence", 0.7)
+        revised_confidence = red_team_analysis.get("revised_confidence", 0.5)
+        confidence_change = revised_confidence - original_confidence
+
+        content += f"**Original Confidence:** {original_confidence:.0%}\n"
+        content += f"**Revised Confidence:** {revised_confidence:.0%}\n"
+        if confidence_change != 0:
+            change_dir = "↓" if confidence_change < 0 else "↑"
+            content += f"**Change:** {change_dir} {abs(confidence_change):.0%}\n"
+        content += "\n"
+
+        # Challenged findings
+        challenged_findings = red_team_analysis.get("challenged_findings", [])
+        if challenged_findings:
+            content += "### Challenged Findings\n\n"
+            content += f"The following **{len(challenged_findings)} findings** were identified for further review:\n\n"
+
+            for i, challenge in enumerate(challenged_findings[:5], 1):
+                severity = challenge.get("severity", "low")
+                severity_emoji = "🔴" if severity == "high" else "🟡" if severity == "medium" else "🟢"
+                content += f"**{i}. {challenge.get('topic', 'Unknown')}** {severity_emoji}\n\n"
+                content += f"{challenge.get('original_content', '')[:150]}...\n\n"
+
+                challenge_list = challenge.get("challenges", [])
+                if challenge_list:
+                    content += "**Challenges:**\n"
+                    for c in challenge_list:
+                        content += f"- {c.get('reason', '')}\n"
+                content += "\n"
+
+            if len(challenged_findings) > 5:
+                content += f"*... and {len(challenged_findings) - 5} more challenged findings.*\n\n"
+
+        # Detected biases
+        detected_biases = red_team_analysis.get("detected_biases", [])
+        if detected_biases:
+            content += "### Potential Biases Detected\n\n"
+            for i, bias in enumerate(detected_biases, 1):
+                bias_type = bias.get("type", "unknown").replace("_", " ").title()
+                content += f"**{i}. {bias_type}**\n\n"
+                content += f"{bias.get('description', '')}\n\n"
+                evidence = bias.get("evidence")
+                if evidence:
+                    content += f"*Evidence: {evidence}*\n\n"
+
+        # Contradictions
+        contradictions = red_team_analysis.get("contradictory_evidence", [])
+        if contradictions:
+            content += "### Contradictions Identified\n\n"
+            for i, contradiction in enumerate(contradictions[:3], 1):
+                content += f"**{i}. {contradiction.get('type', 'Contradiction').replace('_', ' ').title()}**\n\n"
+                content += f"{contradiction.get('description', '')}\n\n"
+
+        # Evidence gaps
+        evidence_gaps = red_team_analysis.get("evidence_gaps", [])
+        if evidence_gaps:
+            content += "### Evidence Gaps\n\n"
+            high_severity = [g for g in evidence_gaps if g.get("severity") == "high"]
+            if high_severity:
+                content += f"**High Priority Gaps ({len(high_severity)}):**\n\n"
+                for gap in high_severity:
+                    content += f"- {gap.get('description', '')}\n"
+                content += "\n"
+
+        # Counter search queries
+        counter_queries = red_team_analysis.get("counter_search_queries", [])
+        if counter_queries:
+            content += "### Recommended Counter-Searches\n\n"
+            content += "To validate these findings, consider the following searches:\n\n"
+            for i, query in enumerate(counter_queries[:5], 1):
+                content += f"**{i}.** `{query.get('query', '')}`\n"
+                content += f"   *{query.get('purpose', '')}*\n\n"
+
+        # Recommendations
+        recommendations = red_team_analysis.get("recommendations", [])
+        if recommendations:
+            content += "### Red Team Recommendations\n\n"
+            for i, rec in enumerate(recommendations, 1):
+                content += f"{i}. {rec}\n\n"
+
+        return content
+
     def _generate_conclusions(
         self,
         findings: List[ResearchFinding],
-        synthesis: Dict[str, Any]
+        synthesis: Dict[str, Any],
+        red_team_analysis: Optional[Dict[str, Any]] = None
     ) -> str:
         """Generate conclusions section."""
         content = "### Summary of Research\n\n"
@@ -442,9 +560,20 @@ This structured approach ensures that the findings presented are well-supported,
             content += f"This research investigated the query through analysis of **{len(findings)} distinct findings** "
             content += "drawn from multiple sources.\n\n"
 
-        # Overall confidence
-        confidence = synthesis.get("overall_confidence", 0) if synthesis else 0
-        content += f"**Overall Research Confidence:** {confidence:.0%}\n\n"
+        # Overall confidence - use red team revised if available
+        if red_team_analysis:
+            confidence = red_team_analysis.get("revised_confidence", 0)
+            original_confidence = red_team_analysis.get("original_confidence", confidence)
+            content += f"**Overall Research Confidence (Post-Red Team):** {confidence:.0%}\n"
+            if original_confidence != confidence:
+                content += f"*(Pre-red team: {original_confidence:.0%})*\n"
+            content += "\n"
+        elif synthesis:
+            confidence = synthesis.get("overall_confidence", 0)
+            content += f"**Overall Research Confidence:** {confidence:.0%}\n\n"
+        else:
+            confidence = 0
+            content += "**Overall Research Confidence:** Not assessed\n\n"
 
         if confidence >= 0.8:
             content += "The research has produced highly confident findings with strong source support. "
@@ -471,16 +600,27 @@ This structured approach ensures that the findings presented are well-supported,
     def _generate_recommendations(
         self,
         findings: List[ResearchFinding],
-        synthesis: Dict[str, Any]
+        synthesis: Dict[str, Any],
+        red_team_analysis: Optional[Dict[str, Any]] = None
     ) -> str:
         """Generate recommendations section."""
         content = "Based on the research conducted, the following recommendations are provided:\n\n"
 
         recommendations = []
 
-        # Based on confidence level
-        confidence = synthesis.get("overall_confidence", 0) if synthesis else 0
-        if confidence < 0.7:
+        # First add red team recommendations if available
+        if red_team_analysis:
+            red_team_recs = red_team_analysis.get("recommendations", [])
+            for rec in red_team_recs:
+                recommendations.append(rec)
+
+        # Based on confidence level - use red team revised if available
+        if red_team_analysis:
+            confidence = red_team_analysis.get("revised_confidence", 0)
+        else:
+            confidence = synthesis.get("overall_confidence", 0) if synthesis else 0
+
+        if confidence < 0.7 and not any("Additional Research" in r for r in recommendations):
             recommendations.append(
                 "**Additional Research Recommended:** The current research has identified key areas, "
                 "but additional investigation would strengthen confidence in the findings. "
@@ -489,7 +629,7 @@ This structured approach ensures that the findings presented are well-supported,
 
         # Based on gaps
         gaps = synthesis.get("knowledge_gaps", []) if synthesis else []
-        if gaps:
+        if gaps and not any("Address Knowledge Gaps" in r for r in recommendations):
             recommendations.append(
                 f"**Address Knowledge Gaps:** {len(gaps)} areas were identified where additional "
                 "information would be valuable. Prioritize these gaps based on their relevance to the "
@@ -498,23 +638,25 @@ This structured approach ensures that the findings presented are well-supported,
 
         # Based on conflicts
         conflicts = synthesis.get("conflicts", []) if synthesis else []
-        if conflicts:
+        if conflicts and not any("Resolve Conflicts" in r for r in recommendations):
             recommendations.append(
                 f"**Resolve Conflicts:** {len(conflicts)} conflicts or contradictions were identified "
                 "between sources. These should be investigated further to determine which information "
                 "is most reliable."
             )
 
-        # General recommendations
-        recommendations.append(
-            "**Verify Critical Information:** For any high-stakes decisions based on this research, "
-            "independently verify the most critical findings with authoritative sources."
-        )
+        # General recommendations (if not already added)
+        if not any("Verify Critical Information" in r for r in recommendations):
+            recommendations.append(
+                "**Verify Critical Information:** For any high-stakes decisions based on this research, "
+                "independently verify the most critical findings with authoritative sources."
+            )
 
-        recommendations.append(
-            "**Monitor for Updates:** Research on this topic may evolve. Consider setting up alerts or "
-            "periodic reviews to stay current with new developments."
-        )
+        if not any("Monitor for Updates" in r for r in recommendations):
+            recommendations.append(
+                "**Monitor for Updates:** Research on this topic may evolve. Consider setting up alerts or "
+                "periodic reviews to stay current with new developments."
+            )
 
         for i, rec in enumerate(recommendations, 1):
             content += f"{i}. {rec}\n\n"

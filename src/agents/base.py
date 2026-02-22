@@ -56,23 +56,6 @@ class AgentMetrics:
 
 
 @dataclass
-class AgentContext:
-    """Context passed to agents during execution."""
-    query: str
-    shared_memory: Dict[str, Any]
-    findings: List[Dict[str, Any]]
-    handoff_history: List[Dict[str, Any]]
-    metadata: Dict[str, Any] = field(default_factory=dict)
-    agent_start_time: Optional[datetime] = None
-
-    def get_elapsed_time(self) -> float:
-        """Get elapsed time since agent started."""
-        if self.agent_start_time:
-            return (datetime.now() - self.agent_start_time).total_seconds()
-        return 0.0
-
-
-@dataclass
 class AgentResult:
     """Result returned by agent execution."""
     success: bool
@@ -92,6 +75,7 @@ class HandoffRequest:
     reason_description: str
     context_summary: str
     deliverables: Dict[str, Any]
+    next_steps: str = ""
     priority: int = 1
     estimated_effort: str = "medium"
     handoff_id: Optional[str] = None
@@ -132,6 +116,7 @@ class BaseAgent(ABC):
         self.handoff_options = handoff_options or []
         self.metrics = AgentMetrics()
         self.capabilities: List[AgentCapability] = []
+        self.shared_memory = None  # Will be set by swarm manager
 
         # Register default capabilities
         self._register_capabilities()
@@ -141,13 +126,13 @@ class BaseAgent(ABC):
         pass
 
     @abstractmethod
-    async def execute(self, context: AgentContext) -> AgentResult:
+    async def execute(self, context: "AgentContext") -> AgentResult:
         """Execute the agent's main task."""
         pass
 
     async def should_handoff(
         self,
-        context: AgentContext,
+        context: "AgentContext",
         result: AgentResult
     ) -> Optional[HandoffRequest]:
         """Determine if agent should handoff to another agent."""
@@ -156,20 +141,43 @@ class BaseAgent(ABC):
 
     async def prepare_deliverables(
         self,
-        context: AgentContext
+        context: "AgentContext"
     ) -> Dict[str, Any]:
         """Prepare deliverables for handoff."""
+        findings = getattr(context, "findings", [])
+        shared_memory = getattr(context, "shared_memory", {})
+        handoff_history = getattr(context, "handoff_history", [])
+        metadata = getattr(context, "metadata", {})
+
+        # Get shared_memory keys safely
+        shared_keys = []
+        if hasattr(shared_memory, "keys"):
+            try:
+                if asyncio.iscoroutinefunction(shared_memory.keys):
+                    # Skip async keys for now
+                    shared_keys = []
+                else:
+                    shared_keys = list(shared_memory.keys())
+            except Exception:
+                shared_keys = []
+
+        # Get topics from findings
+        topics = []
+        for f in findings:
+            if isinstance(f, dict):
+                topics.append(f.get("topic", ""))
+            elif hasattr(f, "topic"):
+                topics.append(getattr(f, "topic", ""))
+
         return {
             "agent_name": self.name,
             "findings_summary": {
-                "total_findings": len(context.findings),
-                "topics_covered": list(set(
-                    f.get("topic", "") for f in context.findings
-                ))
+                "total_findings": len(findings),
+                "topics_covered": list(set(topics))
             },
-            "shared_memory_keys": list(context.shared_memory.keys()),
-            "handoff_count": len(context.handoff_history),
-            "execution_metadata": context.metadata
+            "shared_memory_keys": shared_keys,
+            "handoff_count": len(handoff_history),
+            "execution_metadata": metadata
         }
 
     async def receive_handoff(

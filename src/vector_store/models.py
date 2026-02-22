@@ -9,14 +9,14 @@ from typing import List, Dict, Any, Optional
 @dataclass
 class ResearchRecord:
     """Research record stored in vector database."""
-    # 主键
-    record_id: str = field(default_factory=lambda: str(uuid.uuid4()))
-
-    # 研究内容
+    # 研究内容（必须提供，无默认值）
     query: str
     report_title: str
     report_markdown: str
     report_summary: str
+
+    # 主键（有默认值，必须放在无默认值字段之后）
+    record_id: str = field(default_factory=lambda: str(uuid.uuid4()))
 
     # 元数据
     created_at: datetime = field(default_factory=datetime.now)

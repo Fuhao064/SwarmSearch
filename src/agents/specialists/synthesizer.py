@@ -2,6 +2,7 @@
 
 from typing import Dict, Any, List, Optional
 from datetime import datetime
+import re
 
 from ..base import BaseAgent, AgentResult, AgentCapability, HandoffRequest, HandoffReason
 from ..context import AgentContext, ResearchFinding
@@ -46,6 +47,7 @@ Be objective, thorough, and clearly distinguish facts from interpretations."""
             tools=[],
             llm_config=llm_config,
             handoff_options=[
+                "RedTeamAgent",
                 "DeepResearcherAgent",
                 "ReportWriterAgent",
                 "SearchExecutorAgent"
@@ -468,32 +470,47 @@ Be objective, thorough, and clearly distinguish facts from interpretations."""
         context: AgentContext,
         result: AgentResult
     ) -> Optional[HandoffRequest]:
-        """Determine if synthesis should lead to deep research or reporting."""
+        """Determine if synthesis should lead to red team validation."""
         if not result.success:
             return None
 
-        # Check if there are significant knowledge gaps
-        gaps = result.output.get("knowledge_gaps", [])
-        high_priority_gaps = [g for g in gaps if g.get("severity") in ["high", "medium"]]
+        # Check if red team is enabled
+        enable_red_team = context.metadata.get("enable_red_team", True)
 
-        if len(high_priority_gaps) > 2:
+        if enable_red_team:
+            # Handoff to Red Team Agent first for validation
             return HandoffRequest(
                 from_agent=self.name,
-                to_agent="DeepResearcherAgent",
-                reason=HandoffReason.DEEP_DIVE_REQUIRED,
-                reason_description=f"{len(high_priority_gaps)} knowledge gaps identified",
-                context_summary=f"Synthesis revealed significant knowledge gaps requiring deep research",
+                to_agent="RedTeamAgent",
+                reason=HandoffReason.VALIDATION_NEEDED,
+                reason_description="Synthesis complete, red team validation required",
+                context_summary=f"Synthesized {len(result.output.get('key_findings', []))} key findings",
                 deliverables=await self.prepare_deliverables(context),
-                next_steps="Conduct deep research on identified knowledge gaps"
+                next_steps="Validate synthesized findings with red team analysis"
             )
+        else:
+            # Check if there are significant knowledge gaps
+            gaps = result.output.get("knowledge_gaps", [])
+            high_priority_gaps = [g for g in gaps if g.get("severity") in ["high", "medium"]]
 
-        # Otherwise, handoff to report writer
-        return HandoffRequest(
-            from_agent=self.name,
-            to_agent="ReportWriterAgent",
-            reason=HandoffReason.WORKFLOW_NEXT,
-            reason_description="Synthesis complete, generate report",
-            context_summary=f"Synthesized {len(result.output.get('key_findings', []))} key findings",
-            deliverables=await self.prepare_deliverables(context),
-            next_steps="Generate comprehensive research report"
-        )
+            if len(high_priority_gaps) > 2:
+                return HandoffRequest(
+                    from_agent=self.name,
+                    to_agent="DeepResearcherAgent",
+                    reason=HandoffReason.DEEP_DIVE_REQUIRED,
+                    reason_description=f"{len(high_priority_gaps)} knowledge gaps identified",
+                    context_summary=f"Synthesis revealed significant knowledge gaps requiring deep research",
+                    deliverables=await self.prepare_deliverables(context),
+                    next_steps="Conduct deep research on identified knowledge gaps"
+                )
+
+            # Otherwise, handoff to report writer
+            return HandoffRequest(
+                from_agent=self.name,
+                to_agent="ReportWriterAgent",
+                reason=HandoffReason.WORKFLOW_NEXT,
+                reason_description="Synthesis complete, generate report",
+                context_summary=f"Synthesized {len(result.output.get('key_findings', []))} key findings",
+                deliverables=await self.prepare_deliverables(context),
+                next_steps="Generate comprehensive research report"
+            )

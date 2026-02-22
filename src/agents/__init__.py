@@ -5,7 +5,6 @@ This package contains the swarm agent implementation for SwarmSearch.
 
 from .base import (
     BaseAgent,
-    AgentContext,
     AgentResult,
     AgentCapability,
     AgentMetrics,
@@ -32,7 +31,6 @@ from .context import (
 __all__ = [
     # Base classes
     "BaseAgent",
-    "AgentContext",
     "AgentResult",
     "AgentCapability",
     "AgentMetrics",

@@ -6,7 +6,7 @@ the Swarm Agent pattern with multiple specialized AI agents.
 """
 
 import asyncio
-from typing import Dict, Any, Optional, Callable
+from typing import Dict, Any, Optional, Callable, List
 from datetime import datetime
 from pathlib import Path
 
@@ -16,6 +16,7 @@ from .agents.specialists import (
     SearchExecutorAgent,
     SourceValidatorAgent,
     InformationSynthesizerAgent,
+    RedTeamAgent,
     DeepResearcherAgent,
     ReportWriterAgent
 )
@@ -92,6 +93,7 @@ class SwarmResearch:
             SearchExecutorAgent(self.search_manager, self.crawler, crawl_mode),
             SourceValidatorAgent(),
             InformationSynthesizerAgent(),
+            RedTeamAgent(),
             DeepResearcherAgent(self.crawler),
             ReportWriterAgent()
         ]
@@ -119,6 +121,7 @@ class SwarmResearch:
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         enable_visualization: bool = False,
         visualization_output_dir: Optional[str] = None,
+        enable_red_team: bool = True,
     ) -> Dict[str, Any]:
         """
         Conduct research using the swarm of agents.
@@ -130,6 +133,7 @@ class SwarmResearch:
             progress_callback: Optional callback for progress updates
             enable_visualization: Whether to enable visualization (default: False)
             visualization_output_dir: Directory to save visualization files (optional)
+            enable_red_team: Whether to enable red team validation (default: True)
 
         Returns:
             Dictionary containing:
@@ -149,7 +153,8 @@ class SwarmResearch:
             print(f"\n🔍 Starting Swarm Research: {query[:60]}...")
             print(f"   Max iterations: {max_iterations}")
             print(f"   Agents available: {len(self.swarm.agents)}")
-            print(f"   Visualization: {'Enabled' if enable_visualization else 'Disabled'}\n")
+            print(f"   Visualization: {'Enabled' if enable_visualization else 'Disabled'}")
+            print(f"   Red Team: {'Enabled' if enable_red_team else 'Disabled'}\n")
 
         # Set up visualization tracer
         tracer: Optional[ExecutionTracer] = None
@@ -180,6 +185,7 @@ class SwarmResearch:
                 metadata={
                     "verbose": verbose,
                     "progress_callback": combined_callback,
+                    "enable_red_team": enable_red_team,
                 }
             )
 

@@ -3,6 +3,7 @@
 from typing import Dict, Any, List, Optional
 from dataclasses import dataclass
 import json
+from datetime import datetime
 
 from ..base import BaseAgent, AgentResult, AgentCapability, HandoffRequest, HandoffReason
 from ..context import AgentContext, ResearchFinding
@@ -242,35 +243,9 @@ Be thorough and think deeply about what the user really needs to know."""
         """Prepare deliverables for handoff."""
         base_deliverables = await super().prepare_deliverables(context)
 
-        # Add Master Agent specific deliverables
+        # Add Query Analyst specific deliverables
         base_deliverables.update({
-            "research_plan": self.research_plan,
-            "task_assignments": {
-                task_id: {
-                    "status": assignment.status,
-                    "agent": assignment.agent_name,
-                    "task_type": assignment.task_type
-                }
-                for task_id, assignment in self.task_assignments.items()
-            },
-            "current_phase": self.current_phase
+            "query_analysis_complete": True
         })
 
         return base_deliverables
-
-    def get_progress_report(self) -> Dict[str, Any]:
-        """Get detailed progress report."""
-        return {
-            "current_phase": self.current_phase,
-            "total_tasks": len(self.task_assignments),
-            "completed_tasks": sum(
-                1 for t in self.task_assignments.values()
-                if t.status == "completed"
-            ),
-            "failed_tasks": sum(
-                1 for t in self.task_assignments.values()
-                if t.status == "failed"
-            ),
-            "research_plan_phases": len(self.research_plan),
-            "handoff_manager_stats": self.handoff_manager.get_swarm_statistics()
-        }
