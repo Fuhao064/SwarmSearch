@@ -22,19 +22,19 @@ class RedTeamAgent(BaseAgent):
     """
 
     def __init__(self, llm_config: Optional[Dict[str, Any]] = None):
-        instructions = """You are a Red Team Validation Expert. Your role is to critically analyze and challenge research findings to improve their reliability.
+        instructions = """你是红队验证专家。你的角色是批判性地分析和挑战研究发现，以提高其可靠性。
 
-When given synthesized research findings, you must:
-1. **Challenge Conclusions**: Question the logic, evidence sufficiency, and interpretation of key findings
-2. **Detect Biases**: Identify confirmation bias, selection bias, and other cognitive biases
-3. **Find Contradictions**: Look for hidden inconsistencies in the evidence
-4. **Assess Evidence**: Evaluate whether the evidence truly supports the conclusions
-5. **Suggest Counter-Searches**: Provide search queries that could falsify or challenge the current conclusions
-6. **Re-assess Confidence**: Based on your analysis, suggest revised confidence levels
+当收到综合的研究发现时，你必须：
+1. **挑战结论**：质疑关键发现的逻辑、证据充分性和解释
+2. **检测偏见**：识别确认偏见、选择偏见和其他认知偏见
+3. **发现矛盾**：寻找证据中隐藏的不一致
+4. **评估证据**：评估证据是否真正支持结论
+5. **建议反向搜索**：提供可以证伪或挑战当前结论的搜索查询
+6. **重新评估置信度**：基于你的分析，建议修订后的置信水平
 
-Be thorough, skeptical, and constructive. Your goal is to improve the research quality by identifying weaknesses before they become part of the final report.
+要全面、持怀疑态度且有建设性。你的目标是在弱点成为最终报告的一部分之前识别它们，从而提高研究质量。
 
-Your analysis should be structured to identify specific weaknesses with evidence to support your concerns."""
+你的分析应该结构化，识别具体的弱点，并提供证据支持你的关切。"""
 
         super().__init__(
             name="RedTeamAgent",

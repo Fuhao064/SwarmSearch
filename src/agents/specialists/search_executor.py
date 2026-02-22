@@ -30,19 +30,19 @@ class SearchExecutorAgent(BaseAgent):
         crawl_mode: str = "auto",  # auto|always|never
         llm_config: Optional[Dict[str, Any]] = None
     ):
-        instructions = """You are a Search Execution Expert. Your task is to execute comprehensive searches.
+        instructions = """你是搜索执行专家。你的任务是执行全面的搜索。
 
-When given search tasks, you must:
-1. Execute parallel searches across multiple sub-queries
-2. Evaluate the quality and relevance of search results
-3. Extract the most relevant information snippets
-4. Identify gaps where additional search is needed
-5. Organize results by topic and relevance
+当收到搜索任务时，你必须：
+1. 对多个子查询执行并行搜索
+2. 评估搜索结果的质量和相关性
+3. 提取最相关的信息片段
+4. 识别需要额外搜索的缺口
+5. 按主题和相关性组织结果
 
-You have access to multiple search tools (Tavily, Serper, Baidu, Sogou, DuckDuckGo) to maximize coverage.
-Always return structured results with metadata about source, relevance, and quality.
+你可以使用多个搜索工具（Tavily、Serper、百度、搜狗、DuckDuckGo）来最大化覆盖范围。
+始终返回包含来源、相关性和质量元数据的结构化结果。
 
-Be thorough - comprehensive search is the foundation of good research."""
+要全面——全面搜索是良好研究的基础。"""
 
         super().__init__(
             name="SearchExecutorAgent",
@@ -281,9 +281,31 @@ Be thorough - comprehensive search is the foundation of good research."""
 
     def _search_result_to_dict(self, result: SearchResult) -> Dict[str, Any]:
         """Convert SearchResult to dictionary."""
+        import re
+        import html
+
+        def clean_html(text: str) -> str:
+            """Remove HTML tags and decode entities."""
+            if not text:
+                return text
+            # 移除script和style标签及其内容
+            text = re.sub(r'(?is)<(script|style)[^>]*>.*?</\1>', ' ', text)
+            # 移除所有HTML标签
+            text = re.sub(r'(?is)<[^>]+>', ' ', text)
+            # 解码HTML实体
+            text = html.unescape(text)
+            # 规范化空白
+            text = re.sub(r'\s+', ' ', text).strip()
+            return text
+
         snippet = (result.snippet or "").strip()
         content = (result.content or "").strip()
         title = (result.title or "").strip()
+
+        # 清洗可能包含的HTML内容
+        snippet = clean_html(snippet)
+        content = clean_html(content)
+        title = clean_html(title)
 
         if not snippet:
             snippet = content[:280] if content else (title or "No summary available.")
@@ -299,6 +321,7 @@ Be thorough - comprehensive search is the foundation of good research."""
             "relevance_score": result.relevance_score,
             "crawled": result.crawled,
             "crawl_success": result.crawl_success,
+            "crawl_fallback": result.crawl_fallback,
             "crawl_error": result.crawl_error,
             "crawl_metadata": result.crawl_metadata
         }
@@ -364,6 +387,7 @@ Be thorough - comprehensive search is the foundation of good research."""
             if crawl_result:
                 result.crawled = True
                 result.crawl_success = crawl_result.success
+                result.crawl_fallback = crawl_result.success
                 result.crawl_error = crawl_result.error
                 result.crawl_metadata = crawl_result.metadata
 

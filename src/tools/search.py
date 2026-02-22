@@ -205,8 +205,17 @@ class SearchResult:
     # Crawler metadata
     crawled: bool = False
     crawl_success: bool = False
+    crawl_fallback: bool = False  # 与 crawl_success 保持同步，向后兼容
     crawl_error: Optional[str] = None
     crawl_metadata: Dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self):
+        """确保 crawl_fallback 与 crawl_success 同步。"""
+        # 如果只设置了其中一个，同步它们
+        if self.crawl_success and not self.crawl_fallback:
+            self.crawl_fallback = self.crawl_success
+        if self.crawl_fallback and not self.crawl_success:
+            self.crawl_success = self.crawl_fallback
 
 
 class BaseSearchTool:
@@ -269,11 +278,16 @@ class TavilySearchTool(BaseSearchTool):
 
                 results = []
                 for item in data.get("results", []):
+                    # 清洗raw_content中的HTML标签
+                    raw_content = item.get("raw_content")
+                    if raw_content:
+                        raw_content = _clean_html_text(raw_content)
+
                     result = SearchResult(
                         title=item.get("title", ""),
                         url=item.get("url", ""),
                         snippet=item.get("content", ""),
-                        content=item.get("raw_content"),
+                        content=raw_content,
                         source_type="web",
                         relevance_score=item.get("score", 0.0)
                     )

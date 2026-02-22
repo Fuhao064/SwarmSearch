@@ -205,3 +205,39 @@ class BaseAgent(ABC):
     def update_metrics(self, success: bool, duration: float):
         """Update agent metrics."""
         self.metrics.record_execution(success, duration)
+
+    async def _call_llm(self, prompt: str, system_prompt: Optional[str] = None) -> str:
+        """
+        Helper to call the configured LLM.
+        
+        Args:
+            prompt: The user prompt
+            system_prompt: Optional system prompt (defaults to agent instructions)
+            
+        Returns:
+            LLM response text
+        """
+        from langchain_openai import ChatOpenAI
+        from langchain_core.messages import HumanMessage, SystemMessage
+        import os
+
+        # Get config from env if not in self.llm_config
+        provider = self.llm_config.get("provider") or os.getenv("LLM_PROVIDER", "openai")
+        model = self.llm_config.get("model") or os.getenv("LLM_MODEL", "gpt-4o")
+        api_key = self.llm_config.get("api_key") or os.getenv("OPENAI_API_KEY")
+        base_url = self.llm_config.get("base_url") or os.getenv("OPENAI_API_BASE")
+
+        llm = ChatOpenAI(
+            model=model,
+            openai_api_key=api_key,
+            openai_api_base=base_url,
+            temperature=0.3
+        )
+
+        messages = [
+            SystemMessage(content=system_prompt or self.instructions),
+            HumanMessage(content=prompt)
+        ]
+
+        response = await llm.ainvoke(messages)
+        return response.content

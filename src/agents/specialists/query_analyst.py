@@ -33,23 +33,23 @@ class QueryAnalystAgent(BaseAgent):
     """
 
     def __init__(self, llm_config: Optional[Dict[str, Any]] = None):
-        instructions = """You are a Query Analysis Expert. Your task is to deeply analyze research queries.
+        instructions = """你是查询分析专家。你的任务是深入分析研究查询。
 
-When given a research query, you must:
-1. Extract all key concepts and entities mentioned
-2. Identify the core research question(s)
-3. Suggest multiple angles to approach the topic
-4. Break down complex queries into manageable sub-queries
-5. Assess the complexity and scope of the research
+当收到研究查询时，你必须：
+1. 提取所有提到的关键概念和实体
+2. 识别核心研究问题
+3. 建议多个研究角度
+4. 将复杂查询分解为可管理的子查询
+5. 评估研究的复杂性和范围
 
-Output your analysis in a structured JSON format with:
-- key_concepts: List of important concepts
-- entities: List of named entities with types
-- research_angles: Different approaches to investigate
-- sub_queries: Specific search queries to execute
-- complexity: "low", "medium", or "high"
+以结构化 JSON 格式输出你的分析：
+- key_concepts：重要概念列表
+- entities：带类型的命名实体列表
+- research_angles：不同的研究方法
+- sub_queries：要执行的具体搜索查询
+- complexity："low"（低）、"medium"（中）或 "high"（高）
 
-Be thorough and think deeply about what the user really needs to know."""
+要全面深入，思考用户真正需要知道什么。"""
 
         super().__init__(
             name="QueryAnalystAgent",

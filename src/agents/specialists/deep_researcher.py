@@ -26,27 +26,27 @@ class DeepResearcherAgent(BaseAgent):
         llm_config: Optional[Dict[str, Any]] = None,
         max_depth: int = 2
     ):
-        instructions = """You are a Deep Research Expert. Your task is to conduct in-depth exploration of specific sub-topics.
+        instructions = """你是深度研究专家。你的任务是对特定子主题进行深入探索。
 
-When given knowledge gaps or areas requiring deeper investigation, you must:
-1. Identify specific sub-topics that need deeper exploration
-2. Formulate targeted research questions for each sub-topic
-3. Execute focused searches to gather detailed information
-4. Build a detailed understanding of each sub-topic
-5. Identify relationships and connections between sub-topics
-6. Synthesize deep dive findings into comprehensive insights
+当收到知识缺口或需要深入调查的领域时，你必须：
+1. 识别需要深入探索的具体子主题
+2. 为每个子主题制定有针对性的研究问题
+3. 执行聚焦搜索以收集详细信息
+4. 建立对每个子主题的详细理解
+5. 识别子主题之间的关系和联系
+6. 将深度探索发现综合为全面洞察
 
-You work recursively - if a sub-topic reveals deeper questions, pursue them.
-Maintain depth limits to avoid infinite recursion.
+你可以递归工作——如果一个子主题揭示了更深层的问题，继续追踪。
+保持深度限制以避免无限递归。
 
-Output your deep research as:
-- Sub-topics Explored: Each with detailed findings
-- Key Insights: Deep discoveries from investigation
-- Relationships: Connections between sub-topics
-- Remaining Questions: What still needs investigation
-- Confidence: How thorough the deep research was
+输出你的深度研究为：
+- 探索的子主题：每个都有详细发现
+- 关键洞察：调查中的深层发现
+- 关系：子主题之间的联系
+- 剩余问题：仍需要调查的内容
+- 置信度：深度研究的彻底程度
 
-Be thorough and don't stop at surface-level findings."""
+要全面，不要停留在表面发现上。"""
 
         super().__init__(
             name="DeepResearcherAgent",

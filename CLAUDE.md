@@ -4,45 +4,45 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-SwarmSearch is a multi-agent deep research system that uses a "swarm" (bee colony) pattern of specialized AI agents working together to conduct comprehensive research on any given topic. The system decomposes research queries, searches multiple information sources, validates credibility, synthesizes findings, and generates detailed reports.
+SwarmSearch is a multi-agent deep research system that uses a "swarm" pattern of specialized AI agents working together to conduct comprehensive research. The system decomposes research queries, searches multiple information sources, validates credibility, challenges findings with a red-team approach, synthesizes insights, and generates detailed reports with visualization.
 
 ## Architecture
 
-**Key Pattern**: Multi-Agent System with sequential handoff coordination
-- Agents work sequentially via a handoff mechanism
-- Shared Memory for inter-agent communication (`src/agents/shared_memory.py`)
-- Central Swarm Manager for orchestration (`src/orchestration/swarm_manager.py`)
-- Master Agent coordinates specialist agents (`src/agents/master.py`)
+**Key Pattern**: Multi-Agent System with sequential handoff coordination (Primary) and LangGraph workflow (Secondary/Experimental).
 
-### Agent Workflow
+### Primary Workflow (SwarmManager)
+
+The primary architecture uses a sequential handoff mechanism where a **MasterAgent** orchestrates specialist agents through a multi-phase research plan.
 
 ```
-MasterAgent (creates 6-phase plan)
+MasterAgent (7-phase orchestration)
     ↓
-QueryAnalystAgent (query decomposition)
+QueryAnalystAgent (query decomposition & entity extraction)
     ↓
-SearchExecutorAgent (web searches via Tavily/Serper/DuckDuckGo)
+SearchExecutorAgent (multi-source search via Tavily/Serper/DuckDuckGo)
     ↓
-SourceValidatorAgent (credibility validation)
+SourceValidatorAgent (credibility & fact-checking)
     ↓
-InformationSynthesizerAgent (findings integration)
+InformationSynthesizerAgent (finding integration & pattern recognition)
     ↓
-[DeepResearcherAgent] (optional, recursive deep research)
-    ↓
-ReportWriterAgent (final report generation)
+RedTeamAgent (challenges findings, detects biases, triggers deep dive)
+    ↙           ↘
+DeepResearcherAgent (optional)  ReportWriterAgent (final report generation)
 ```
 
 ### Key Components
 
 | Component | File | Purpose |
 |-----------|------|---------|
-| **SwarmResearch** | `src/swarm_research.py` | Main public API interface |
-| **SwarmManager** | `src/orchestration/swarm_manager.py` | Central orchestrator, manages agent lifecycle |
-| **BaseAgent** | `src/agents/base.py` | Abstract base class for all agents |
-| **HandoffManager** | `src/agents/handoff.py` | Manages agent-to-agent transfers |
-| **SharedMemory** | `src/agents/shared_memory.py` | Async, thread-safe key-value store |
-| **AgentContext** | `src/agents/context.py` | Context passed to agents during execution |
-| **SearchManager** | `src/tools/search.py` | Search abstraction with fallback chain |
+| **SwarmResearch** | `src/swarm_research.py` | Main public API and entry point |
+| **SwarmManager** | `src/orchestration/swarm_manager.py` | Central orchestrator for the handoff-based swarm |
+| **MasterAgent** | `src/agents/master.py` | Coordinates the 7-phase research execution plan |
+| **RedTeamAgent** | `src/agents/specialists/red_team_agent.py` | Validates findings, detects cognitive biases, and challenges logic |
+| **SharedMemory** | `src/agents/shared_memory.py` | Thread-safe, async key-value store for inter-agent communication |
+| **ExecutionTracer** | `src/visualization/tracer.py` | Event-driven tracer that builds research paths and CoT |
+| **ChromaDBStore** | `src/vector_store/chroma_store.py` | Vector database for storing and retrieving research history |
+| **SearchManager** | `src/tools/search.py` | Search abstraction with multi-provider fallback chain |
+| **ResearchGraph** | `src/graph/builder.py` | Alternative LangGraph-based implementation (in development) |
 
 ## Setup & Configuration
 
@@ -54,95 +54,57 @@ pip install -r requirements.txt
 
 Key dependencies:
 - `langgraph>=0.2.0`, `langchain>=0.3.0` - Agent orchestration
+- `chromadb>=0.5.0` - Vector storage
 - `tavily-python>=0.5.0` - Primary search API
-- `aiohttp>=3.9.0` - Async HTTP
 - `pydantic>=2.5.0` - Data validation
 - `rich>=13.7.0` - TUI formatting
 
 ### Configuration Files
 
-1. **`keys.json`** - API keys for LLM providers and search services
-2. **`.env`** - Environment variables (LLM_MODEL, OPENAI_API_KEY, etc.)
+1. **`keys.json`** - API keys for LLM providers (OpenAI, Gemini, etc.) and search services.
+2. **`.env`** - Environment variables (LLM_MODEL, OPENAI_API_KEY, SPECIALIST_TIMEOUT).
 
-Supported LLM providers: Alibaba (Qwen), Baidu (ERNIE), ZhipuAI (GLM), Google (Gemini), ByteDance (Doubao)
+Supported LLM providers: Alibaba (Qwen), Baidu (ERNIE), ZhipuAI (GLM), Google (Gemini), ByteDance (Doubao), OpenAI.
 
-Search provider fallback chain: Tavily → Serper → DuckDuckGo
+Search provider fallback: Tavily → Serper → DuckDuckGo.
 
 ## How to Run
 
-### Option 1: Interactive TUI (Recommended)
+### Option 1: Interactive TUI
 
 ```bash
 python app.py
 ```
-
-Features:
-- Menu-driven interface
-- Model and parameter configuration
-- Research history tracking
-- Report preview and export (Markdown/HTML)
+Provides a full-featured menu for model selection, parameter tuning, and research history.
 
 ### Option 2: Command Line Interface
 
 ```bash
-# Basic research
-python cli.py "Your research question"
-
-# With options
-python cli.py "Your question" --provider alibaba --model qwen-flash --max-iterations 20 --verbose
-
-# List available providers/models
-python cli.py --list
-
-# Interactive rich TUI mode
-python cli.py --tui
+python cli.py "Research Topic" --provider google --model gemini-1.5-pro --max-iterations 20
 ```
 
-### Option 3: Programmatic API
+### Option 3: Visualization Dashboard
 
-```python
-from src.swarm_research import SwarmResearch
-
-swarm = SwarmResearch()
-results = await swarm.research(
-    query="What are the latest advances in quantum computing?",
-    max_iterations=15,
-    verbose=True
-)
-print(results['report']['markdown'])
-```
+When `enable_visualization=True` is used in `SwarmResearch.research()`, an interactive HTML dashboard is generated in the `reports/` directory, featuring:
+- **Research Path Graph**: Visual representation of agent interactions and information flow.
+- **Chain of Thought**: Sequential trace of reasoning steps across all agents.
+- **Confidence Heatmap**: Visual mapping of evidence strength for key findings.
 
 ## Development Notes
 
-### Entry Points
+### Data Flow
 
-- **`app.py`** - Custom interactive TUI with ANSI colors
-- **`cli.py`** - argparse + rich based CLI/TUI (more fully featured)
-- **`src/swarm_research.py`** - Public API `SwarmResearch.research()`
-
-### Key Data Flow
-
-1. User query → `SwarmResearch.research()`
-2. `SwarmManager.execute_research()` initializes context
-3. `MasterAgent` creates 6-phase research plan
-4. Agents hand off sequentially via `HandoffManager`
-5. Each agent reads/writes from `SharedMemory`
-6. `ReportWriterAgent` generates final report to shared memory
-7. Result returned with Markdown, statistics, etc.
+1. `SwarmResearch` initializes `SwarmManager` and `ExecutionTracer`.
+2. `MasterAgent` creates a plan and delegates tasks via `HandoffManager`.
+3. Specialists write findings to `SharedMemory` and emit progress events.
+4. `ExecutionTracer` captures events to build visualization data.
+5. `RedTeamAgent` evaluates the synthesis; if confidence is low or gaps exist, it may trigger `DeepResearcherAgent`.
+6. `ReportWriterAgent` generates the final Markdown/HTML report.
+7. Results are optionally persisted to `ChromaDBStore` for future retrieval.
 
 ### Adding New Agents
 
-1. Inherit from `BaseAgent` in `src/agents/base.py`
-2. Implement `execute()` method
-3. Override `should_handoff()` if needed
-4. Register in `SwarmResearch._initialize()`
-5. Update `MasterAgent` plan if needed
-
-### Progress Callbacks
-
-The system supports a `progress_callback` parameter that receives event dictionaries with timestamps. Events include:
-- `session_started`, `session_completed`, `session_failed`
-- `agent_started`, `agent_completed`
-- `specialist_started`, `specialist_completed`, `specialist_timeout`
-- `search_subquery_started`, `search_subquery_completed`
-- `deep_research_started`, `deep_research_gap_started`, etc.
+1. Inherit from `BaseAgent` in `src/agents/base.py`.
+2. Register the agent in `src/swarm_research.py` (`_initialize` method).
+3. If using the primary workflow, update the `MasterAgent` plan in `src/agents/master.py`.
+4. If using LangGraph, add a new node and define edges in `src/graph/builder.py`.

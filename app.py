@@ -13,6 +13,13 @@ from datetime import datetime
 from typing import Optional, List, Dict, Any
 from pathlib import Path
 
+# 修复 Windows 终端编码问题
+if sys.platform == 'win32':
+    import io
+    # 尝试将标准输出设置为 UTF-8 编码
+    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
+    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
+
 # 添加项目路径
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -119,7 +126,7 @@ def print_menu():
 def print_research_settings(settings: Dict[str, Any]):
     """打印研究设置"""
     print(f"""
-{Colors.BRIGHT_MAGENTA}{Colors.BOLD}⚙️  当前设置:{Colors.RESET}
+{Colors.BRIGHT_MAGENTA}{Colors.BOLD}[o] 当前设置:{Colors.RESET}
 
   {Icons.GEAR} 最大迭代次数: {Colors.BRIGHT_CYAN}{settings.get('max_iterations', 15)}{Colors.RESET}
   {Icons.GEAR} 模型提供商:   {Colors.BRIGHT_CYAN}{settings.get('provider', 'alibaba')}{Colors.RESET}
@@ -130,7 +137,7 @@ def print_research_settings(settings: Dict[str, Any]):
 
 def print_research_progress(logs: List[Dict[str, Any]]):
     """打印研究进度"""
-    print(f"\n{Colors.BRIGHT_CYAN}{Colors.BOLD}📋 研究进度:{Colors.RESET}\n")
+    print(f"\n{Colors.BRIGHT_CYAN}{Colors.BOLD}[%] 研究进度:{Colors.RESET}\n")
     for log in logs[-10:]:  # 只显示最近10条
         log_type = log.get('type', 'info')
         msg = log.get('message', '')
@@ -157,7 +164,7 @@ def print_report_summary(results: Dict[str, Any]):
 
     print(f"\n")
     print_separator('═')
-    print(f"{Colors.BRIGHT_GREEN}{Colors.BOLD}{'📊 研究完成!'.center(78)}{Colors.RESET}")
+    print(f"{Colors.BRIGHT_GREEN}{Colors.BOLD}{'[%] 研究完成!'.center(78)}{Colors.RESET}")
     print_separator('═')
 
     if status == 'completed':
@@ -188,7 +195,7 @@ def display_report_markdown(report: Dict[str, Any]):
         print(f"{Colors.BRIGHT_YELLOW}无报告内容{Colors.RESET}")
         return
 
-    print(f"\n{Colors.BRIGHT_CYAN}{Colors.BOLD}📄 报告内容 (前1500字预览):{Colors.RESET}\n")
+    print(f"\n{Colors.BRIGHT_CYAN}{Colors.BOLD}[#] 报告内容 (前1500字预览):{Colors.RESET}\n")
 
     # 简单的Markdown格式化显示
     lines = markdown.split('\n')
@@ -356,7 +363,7 @@ class SwarmSearchApp:
             print(f"\n{Colors.BRIGHT_YELLOW}暂无历史记录{Colors.RESET}\n")
             return
 
-        print(f"\n{Colors.BRIGHT_CYAN}{Colors.BOLD}📚 研究历史:{Colors.RESET}\n")
+        print(f"\n{Colors.BRIGHT_CYAN}{Colors.BOLD}[#] 研究历史:{Colors.RESET}\n")
 
         for i, item in enumerate(reversed(self.history[-10:]), 1):
             ts = datetime.fromisoformat(item.get('timestamp', ''))
@@ -466,7 +473,7 @@ class SwarmSearchApp:
     def show_help(self):
         """显示帮助"""
         print(f"""
-{Colors.BRIGHT_CYAN}{Colors.BOLD}📖 帮助信息:{Colors.RESET}
+{Colors.BRIGHT_CYAN}{Colors.BOLD}[i] 帮助信息:{Colors.RESET}
 
 {Colors.BRIGHT_YELLOW}关于 SwarmSearch:{Colors.RESET}
   SwarmSearch 是一个多智能体深度研究系统，使用蜂群代理模式进行

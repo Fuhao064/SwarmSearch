@@ -195,9 +195,6 @@ class SwarmManager:
                     if current_agent_name == "ReportWriterAgent" and result.success:
                         # Report writer completed, we're done
                         break
-                    if current_agent_name == "MasterAgent":
-                        # MasterAgent executes the full delegated workflow in a single run.
-                        break
 
                 iteration += 1
 

@@ -6,6 +6,8 @@ with improved visual presentation, table of contents, and export capabilities.
 """
 
 import re
+import os
+import sys
 from typing import Dict, Any, List, Optional
 from datetime import datetime
 from pathlib import Path
@@ -17,18 +19,33 @@ class ReportFormatter:
     # CSS styling for HTML reports
     HTML_CSS = """
     <style>
+        @font-face {
+            font-family: "MainFont";
+            src: url("C:/Windows/Fonts/msyh.ttc"); /* Microsoft YaHei for Windows */
+        }
+        @font-face {
+            font-family: "MainFont";
+            src: url("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"); /* Linux Noto */
+        }
+
         * {
             box-sizing: border-box;
         }
 
         body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            font-family: "MainFont", -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Microsoft YaHei', sans-serif;
             line-height: 1.7;
             color: #1a1a2e;
             max-width: 900px;
             margin: 0 auto;
             padding: 2rem;
             background: linear-gradient(135deg, #f5f7fa 0%, #e9ecef 100%);
+        }
+        
+        /* PDF specific tweaks */
+        @page {
+            size: a4 portrait;
+            margin: 2cm;
         }
 
         .report-wrapper {
@@ -469,7 +486,6 @@ class ReportFormatter:
 )
 
         # Convert markdown to basic HTML (simple implementation)
-        # In a real implementation, you'd use a proper markdown parser
         import markdown as md_parser
         try:
             content_html = md_parser.markdown(markdown_with_anchors, extensions=['extra', 'tables'])
@@ -496,7 +512,7 @@ class ReportFormatter:
     @staticmethod
     def to_pdf(html: str, output_path: str) -> bool:
         """
-        Convert HTML to PDF (requires weasyprint or similar library).
+        Convert HTML to PDF using xhtml2pdf or weasyprint.
 
         Args:
             html: HTML content
@@ -506,12 +522,26 @@ class ReportFormatter:
             Success boolean
         """
         try:
-            from weasyprint import HTML
-            HTML(string=html).write_pdf(output_path)
-            return True
+            from xhtml2pdf import pisa
+            
+            # Simple wrapper to handle potential font issues in xhtml2pdf
+            with open(output_path, "wb") as result_file:
+                pisa_status = pisa.CreatePDF(
+                    html,
+                    dest=result_file,
+                    encoding='utf-8'
+                )
+            
+            return not pisa_status.err
         except ImportError:
-            print("weasyprint not available. Install with: pip install weasyprint")
-            return False
+            try:
+                # Fallback to weasyprint if available
+                from weasyprint import HTML
+                HTML(string=html).write_pdf(output_path)
+                return True
+            except ImportError:
+                print("PDF export requires 'xhtml2pdf' or 'weasyprint'. Install with: pip install xhtml2pdf")
+                return False
         except Exception as e:
             print(f"PDF generation failed: {e}")
             return False
@@ -521,43 +551,70 @@ class ReportFormatter:
         cls,
         report_data: Dict[str, Any],
         output_dir: str = "reports",
-        formats: List[str] = ["md", "html"]
+        formats: List[str] = ["md", "html"],
+        lang: str = "auto"
     ) -> Dict[str, str]:
         """
-        Save report in multiple formats.
+        Save report in multiple formats and languages.
 
         Args:
             report_data: Report dictionary
             output_dir: Directory to save files
             formats: List of formats to save ('md', 'html', 'pdf')
+            lang: Language variant ('en', 'zh', 'bilingual', 'auto')
 
         Returns:
             Dictionary of format -> file path
         """
         output_path = Path(output_dir)
-        output_path.mkdir(exist_ok=True)
+        output_path.mkdir(exist_ok=True, parents=True)
 
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        base_name = f"research_report_{timestamp}"
+        
+        # Determine base name based on query
+        query_safe = re.sub(r'[^\w\s-]', '', report_data.get('original_query', 'report'))
+        query_safe = re.sub(r'[\s_]+', '_', query_safe).strip('_')[:30]
+        base_name = f"{query_safe}_{timestamp}"
 
         saved_files = {}
+        
+        # Map languages to report fields
+        lang_map = {
+            'zh': 'markdown_zh',
+            'en': 'markdown_en',
+            'bilingual': 'markdown_bilingual'
+        }
+        
+        target_langs = [lang] if lang != 'auto' else ['en', 'zh', 'bilingual']
+        
+        for l in target_langs:
+            field = lang_map.get(l)
+            markdown = report_data.get(field) if field else report_data.get('markdown', '')
+            
+            if not markdown or (l != 'auto' and field and field not in report_data):
+                continue
+                
+            suffix = f"_{l}" if l != 'auto' else ""
 
-        if "md" in formats:
-            md_path = output_path / f"{base_name}.md"
-            with open(md_path, 'w', encoding='utf-8') as f:
-                f.write(report_data.get('markdown', ''))
-            saved_files['md'] = str(md_path)
+            if "md" in formats:
+                md_path = output_path / f"{base_name}{suffix}.md"
+                with open(md_path, 'w', encoding='utf-8') as f:
+                    f.write(markdown)
+                saved_files[f'md_{l}'] = str(md_path)
 
-        if "html" in formats or "pdf" in formats:
-            html_content = cls.to_html(report_data)
-            html_path = output_path / f"{base_name}.html"
-            with open(html_path, 'w', encoding='utf-8') as f:
-                f.write(html_content)
-            saved_files['html'] = str(html_path)
+            if "html" in formats or "pdf" in formats:
+                html_data = report_data.copy()
+                html_data['markdown'] = markdown
+                html_content = cls.to_html(html_data)
+                
+                html_path = output_path / f"{base_name}{suffix}.html"
+                with open(html_path, 'w', encoding='utf-8') as f:
+                    f.write(html_content)
+                saved_files[f'html_{l}'] = str(html_path)
 
-            if "pdf" in formats:
-                pdf_path = output_path / f"{base_name}.pdf"
-                if cls.to_pdf(html_content, str(pdf_path)):
-                    saved_files['pdf'] = str(pdf_path)
+                if "pdf" in formats:
+                    pdf_path = output_path / f"{base_name}{suffix}.pdf"
+                    if cls.to_pdf(html_content, str(pdf_path)):
+                        saved_files[f'pdf_{l}'] = str(pdf_path)
 
         return saved_files

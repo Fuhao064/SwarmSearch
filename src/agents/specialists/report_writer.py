@@ -21,28 +21,28 @@ class ReportWriterAgent(BaseAgent):
     """
 
     def __init__(self, llm_config: Optional[Dict[str, Any]] = None):
-        instructions = """You are a Report Writing Expert. Your task is to create comprehensive, well-structured research reports.
+        instructions = """你是报告撰写专家。你的任务是创建全面、结构良好的研究报告。
 
-When given research findings and data, you must:
-1. Review all findings, sources, and syntheses
-2. Create a well-structured report with clear sections:
-   - Executive Summary
-   - Introduction/Background
-   - Key Findings (organized by theme)
-   - Analysis and Discussion
-   - Conclusions
-   - Recommendations (if applicable)
-   - Sources and References
+当收到研究发现和数据时，你必须：
+1. 审查所有发现、来源和综合结果
+2. 创建结构清晰的报告，包含明确的章节：
+   - 执行摘要
+   - 引言/背景
+   - 关键发现（按主题组织）
+   - 分析与讨论
+   - 结论
+   - 建议（如适用）
+   - 来源与参考文献
 
-3. Ensure all claims are properly cited with sources
-4. Write in a clear, professional, objective tone
-5. Include specific data points and evidence
-6. Acknowledge limitations and uncertainties
-7. Format using proper markdown structure
+3. 确保所有主张都有适当的来源引用
+4. 以清晰、专业、客观的语气撰写
+5. 包含具体的数据点和证据
+6. 承认局限性和不确定性
+7. 使用适当的 Markdown 格式
 
-The report should be comprehensive yet concise, providing valuable insights based on the research conducted.
+报告应该全面而简洁，基于所进行的研究提供有价值的洞察。
 
-Output the complete report in markdown format, ready for presentation or publication."""
+以 Markdown 格式输出完整报告，准备好用于演示或发布。"""
 
         super().__init__(
             name="ReportWriterAgent",
@@ -131,6 +131,12 @@ Output the complete report in markdown format, ready for presentation or publica
                 red_team_analysis,
                 search_results
             )
+            
+            # Handle translation if requested
+            if context.metadata.get("generate_bilingual", False):
+                self._emit_progress(context, "translating_report", status="started")
+                report = await self._translate_report(report)
+                self._emit_progress(context, "translating_report", status="completed")
 
             # Store the report
             await self.shared_memory.write(
@@ -269,7 +275,13 @@ Output the complete report in markdown format, ready for presentation or publica
         # Conclusions
         sections.append({
             "title": "Conclusions",
-            "content": self._generate_conclusions(findings, synthesis, red_team_analysis)
+            "content": self._generate_conclusions(
+                original_query=original_query,
+                findings=findings,
+                synthesis=synthesis,
+                red_team_analysis=red_team_analysis,
+                evidence_entries=evidence_entries,
+            )
         })
 
         # Recommendations (if applicable)
@@ -629,6 +641,13 @@ This structured approach ensures that the findings presented are well-supported,
                 ),
             },
             {
+                "title": "Conclusions",
+                "content": (
+                    f"For **{original_query}**, no defensible evidence-based conclusion can be drawn yet. "
+                    "Any strong claim at this stage would be speculative and is intentionally omitted."
+                ),
+            },
+            {
                 "title": "Recovery Recommendations",
                 "content": (
                     "1. Keep `SEARCH_PREFERRED_TOOL=baidu` and ensure search fallback remains enabled.\n"
@@ -751,12 +770,15 @@ This structured approach ensures that the findings presented are well-supported,
 
     def _generate_conclusions(
         self,
+        original_query: str,
         findings: List[ResearchFinding],
         synthesis: Dict[str, Any],
-        red_team_analysis: Optional[Dict[str, Any]] = None
+        red_team_analysis: Optional[Dict[str, Any]] = None,
+        evidence_entries: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         """Generate conclusions section."""
         content = "### Summary of Research\n\n"
+        evidence_entries = evidence_entries or []
 
         if findings:
             content += f"This research investigated the query through analysis of **{len(findings)} distinct findings** "
@@ -776,6 +798,36 @@ This structured approach ensures that the findings presented are well-supported,
         else:
             confidence = 0
             content += "**Overall Research Confidence:** Not assessed\n\n"
+
+        # Build a direct, evidence-bound conclusion block.
+        conclusion_lines: List[str] = []
+
+        if synthesis:
+            for item in synthesis.get("key_findings", [])[:3]:
+                statement = str(item.get("content", "") or "").strip()
+                if statement:
+                    conclusion_lines.append(statement)
+
+        if not conclusion_lines and evidence_entries:
+            for item in evidence_entries[:3]:
+                snippet = str(item.get("snippet", "") or "").strip()
+                title = str(item.get("title", "") or "").strip()
+                if snippet:
+                    conclusion_lines.append(f"{title}: {snippet[:180]}")
+
+        content += "### Direct Conclusion\n\n"
+        if conclusion_lines:
+            content += (
+                f"Based on the retrieved evidence for **{original_query}**, the most defensible "
+                "conclusions are:\n\n"
+            )
+            for idx, line in enumerate(conclusion_lines, 1):
+                content += f"{idx}. {line}\n\n"
+        else:
+            content += (
+                f"No evidence-backed conclusion can be asserted for **{original_query}** "
+                "because retrievable source content was insufficient.\n\n"
+            )
 
         if confidence >= 0.8:
             content += "The research has produced highly confident findings with strong source support. "
@@ -864,6 +916,68 @@ This structured approach ensures that the findings presented are well-supported,
             content += f"{i}. {rec}\n\n"
 
         return content
+
+    def _emit_progress(self, context: AgentContext, event: str, **payload):
+        """Emit progress event if callback exists."""
+        progress_callback = context.metadata.get("progress_callback")
+        if not callable(progress_callback):
+            return
+        progress_payload = {
+            "event": event,
+            "timestamp": datetime.now().isoformat(),
+            "agent": self.name,
+            **payload,
+        }
+        try:
+            progress_callback(progress_payload)
+        except Exception:
+            pass
+
+    async def _translate_report(self, report: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Translate the report to Chinese and create a bilingual version.
+        
+        Args:
+            report: Original report dictionary
+            
+        Returns:
+            Updated report dictionary with translated versions
+        """
+        original_md = report.get("markdown", "")
+        if not original_md:
+            return report
+
+        # Translation prompt
+        prompt = f"""
+Please translate the following research report into professional Chinese (zh-CN).
+Preserve all Markdown formatting, structure, and citations.
+Maintain a formal, objective, and academic tone suitable for a research report.
+
+Report to translate:
+---
+{original_md}
+"""
+        
+        try:
+            # 1. Generate Chinese version
+            chinese_md = await self._call_llm(
+                prompt,
+                system_prompt="You are a professional technical translator specializing in research reports. Translate to Chinese."
+            )
+            report["markdown_zh"] = chinese_md
+            
+            # 2. Generate Bilingual version (simple approach by joining)
+            # A better approach would be to interleave sections, but joining is simpler and clearer
+            bilingual_md = f"# Research Report / 研究报告 (Bilingual)\n\n"
+            bilingual_md += f"## [EN] English Version\n\n{original_md}\n\n"
+            bilingual_md += f"---\n\n## [ZH] 中文版本\n\n{chinese_md}"
+            
+            report["markdown_bilingual"] = bilingual_md
+            
+        except Exception as e:
+            self.logger.error(f"Translation failed: {e}")
+            
+        return report
 
     async def should_handoff(
         self,

@@ -122,6 +122,7 @@ class SwarmResearch:
         enable_visualization: bool = False,
         visualization_output_dir: Optional[str] = None,
         enable_red_team: bool = True,
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Conduct research using the swarm of agents.
@@ -134,6 +135,7 @@ class SwarmResearch:
             enable_visualization: Whether to enable visualization (default: False)
             visualization_output_dir: Directory to save visualization files (optional)
             enable_red_team: Whether to enable red team validation (default: True)
+            metadata: Optional additional metadata to pass to agents (default: None)
 
         Returns:
             Dictionary containing:
@@ -176,17 +178,24 @@ class SwarmResearch:
 
             combined_callback = wrapped_callback
 
+        # Prepare base metadata
+        exec_metadata = {
+            "verbose": verbose,
+            "progress_callback": combined_callback,
+            "enable_red_team": enable_red_team,
+        }
+        
+        # Merge with provided metadata
+        if metadata:
+            exec_metadata.update(metadata)
+
         try:
             # Execute research
             results = await self.swarm.execute_research(
                 query=query,
                 starting_agent="MasterAgent",
                 max_iterations=max_iterations,
-                metadata={
-                    "verbose": verbose,
-                    "progress_callback": combined_callback,
-                    "enable_red_team": enable_red_team,
-                }
+                metadata=exec_metadata
             )
 
             # Format response

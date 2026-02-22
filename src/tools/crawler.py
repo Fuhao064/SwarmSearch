@@ -17,17 +17,25 @@ from typing import List, Optional, Dict, Any, Set, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from collections import defaultdict
+import aiohttp
 
 # Try to import crawl4ai, but make it optional
 try:
+    # crawl4ai >= 0.8 exports configs from package root.
+    # Older import paths may raise ImportError, which used to disable crawler entirely.
     from crawl4ai import AsyncWebCrawler
-    from crawl4ai.config import BrowserConfig, CrawlerConfig
+    try:
+        from crawl4ai import BrowserConfig as _C4AIBrowserConfig  # type: ignore
+        from crawl4ai import CrawlerRunConfig as _C4AICrawlerRunConfig  # type: ignore
+    except Exception:
+        _C4AIBrowserConfig = None
+        _C4AICrawlerRunConfig = None
     CRAWL4AI_AVAILABLE = True
-except ImportError:
+except Exception:
     CRAWL4AI_AVAILABLE = False
     AsyncWebCrawler = None
-    BrowserConfig = None
-    CrawlerConfig = None
+    _C4AIBrowserConfig = None
+    _C4AICrawlerRunConfig = None
 
 
 @dataclass
@@ -63,6 +71,7 @@ class CrawlerConfig:
             CRAWLER_ENABLE_JS: Whether to enable JavaScript rendering (default: false)
             CRAWLER_MAX_CONTENT: Max content length to store (default: 50000)
             CRAWLER_SEARCH_MODE: Crawl mode for search results - auto/always/never (default: auto)
+            CRAWLER_HTTP_FALLBACK: Use HTTP text fallback when browser crawl fails (default: true)
 
         Returns:
             Configuration dictionary
@@ -77,6 +86,7 @@ class CrawlerConfig:
             "enable_js": os.getenv("CRAWLER_ENABLE_JS", "false").lower() == "true",
             "max_content": int(os.getenv("CRAWLER_MAX_CONTENT", "50000")),
             "search_mode": os.getenv("CRAWLER_SEARCH_MODE", "auto"),
+            "http_fallback": os.getenv("CRAWLER_HTTP_FALLBACK", "true").lower() == "true",
         }
 
     @staticmethod
@@ -136,6 +146,7 @@ class CrawlerTool:
         self._domain_last_request: Dict[str, float] = {}
         self._semaphore: Optional[asyncio.Semaphore] = None
         self._initialized = False
+        self._browser_runtime_ready: Optional[bool] = None
 
         if not CRAWL4AI_AVAILABLE:
             print("Crawl4ai not available, crawler will be disabled. Install with: pip install crawl4ai")
@@ -213,6 +224,33 @@ class CrawlerTool:
 
         self._domain_last_request[domain] = asyncio.get_event_loop().time()
 
+    def _check_browser_runtime_ready(self) -> bool:
+        """
+        Check whether Playwright browser runtime is installed.
+
+        This avoids repeatedly invoking crawl4ai when browser binaries are missing.
+        """
+        if not CRAWL4AI_AVAILABLE:
+            return False
+
+        if self._browser_runtime_ready is not None:
+            return self._browser_runtime_ready
+
+        # Allow disabling pre-check if needed for debugging.
+        if os.getenv("CRAWLER_SKIP_BROWSER_CHECK", "false").lower() == "true":
+            self._browser_runtime_ready = True
+            return True
+
+        try:
+            from playwright.sync_api import sync_playwright
+            with sync_playwright() as p:
+                chromium_path = p.chromium.executable_path
+            self._browser_runtime_ready = bool(chromium_path and os.path.exists(chromium_path))
+        except Exception:
+            self._browser_runtime_ready = False
+
+        return self._browser_runtime_ready
+
     def _clean_content(self, content: Optional[str]) -> Optional[str]:
         """Clean and truncate crawled content."""
         if not content:
@@ -227,6 +265,32 @@ class CrawlerTool:
             content = content[:max_content]
 
         return content if content else None
+
+    def _clean_html_content(self, html_content: Optional[str]) -> Optional[str]:
+        """Clean HTML tags and extract readable text."""
+        if not html_content:
+            return None
+
+        import html as html_module
+
+        # 1. 移除script和style标签及其内容
+        text = re.sub(r'(?is)<(script|style)[^>]*>.*?</\1>', ' ', html_content)
+
+        # 2. 移除所有HTML标签
+        text = re.sub(r'(?is)<[^>]+>', ' ', text)
+
+        # 3. 解码HTML实体
+        text = html_module.unescape(text)
+
+        # 4. 规范化空白字符
+        text = re.sub(r'\s+', ' ', text).strip()
+
+        # 5. 截断到最大长度
+        max_content = self.config.get("max_content", 50000)
+        if len(text) > max_content:
+            text = text[:max_content]
+
+        return text if text else None
 
     def _extract_links(self, url: str, crawl_result: Any) -> List[str]:
         """Extract relevant internal links from crawl result."""
@@ -253,6 +317,57 @@ class CrawlerTool:
         # Deduplicate and limit
         links = list(set(links))[:20]
         return links
+
+    async def _crawl_with_http_fallback(self, url: str, start_time: float, reason: str) -> CrawlResult:
+        """Fallback crawler using plain HTTP + HTML text extraction."""
+        timeout_seconds = int(self.config.get("timeout", 30))
+        headers = {
+            "User-Agent": self.config.get("user_agent", "SwarmSearchBot/1.0"),
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.8",
+        }
+
+        try:
+            timeout = aiohttp.ClientTimeout(total=timeout_seconds)
+            async with aiohttp.ClientSession(trust_env=True, timeout=timeout) as session:
+                async with session.get(url, headers=headers, allow_redirects=True) as response:
+                    response.raise_for_status()
+                    raw_html = await response.text(errors="ignore")
+
+            title_match = re.search(r"(?is)<title[^>]*>(.*?)</title>", raw_html or "")
+            title = self._clean_content(title_match.group(1)) if title_match else None
+
+            text_content = self._clean_html_content(raw_html)
+            snippet = self._clean_content((text_content or "")[:500]) if text_content else None
+
+            if not text_content:
+                return CrawlResult(
+                    url=url,
+                    success=False,
+                    error=f"HTTP fallback retrieved empty content (reason: {reason})",
+                    crawl_time=asyncio.get_event_loop().time() - start_time
+                )
+
+            return CrawlResult(
+                url=url,
+                success=True,
+                title=title,
+                content=text_content,
+                snippet=snippet,
+                links=[],
+                metadata={
+                    "source": "http_fallback",
+                    "fallback_reason": reason,
+                },
+                crawl_time=asyncio.get_event_loop().time() - start_time
+            )
+        except Exception as fallback_error:
+            return CrawlResult(
+                url=url,
+                success=False,
+                error=f"{reason}; http fallback failed: {fallback_error}",
+                crawl_time=asyncio.get_event_loop().time() - start_time
+            )
 
     async def crawl_url(self, url: str) -> CrawlResult:
         """
@@ -286,6 +401,15 @@ class CrawlerTool:
 
         async with self._semaphore:  # type: ignore
             await self._wait_for_domain_rate_limit(domain)
+            allow_http_fallback = bool(self.config.get("http_fallback", True))
+
+            # If browser runtime is missing, skip crawl4ai and use HTTP fallback directly.
+            if CRAWL4AI_AVAILABLE and allow_http_fallback and not self._check_browser_runtime_ready():
+                return await self._crawl_with_http_fallback(
+                    url=url,
+                    start_time=start_time,
+                    reason="crawl4ai browser runtime missing"
+                )
 
             try:
                 # Use crawl4ai if available
@@ -301,7 +425,16 @@ class CrawlerTool:
                         )
 
                         if result and result.success:
-                            content = self._clean_content(result.markdown or result.cleaned_html or result.html)
+                            # 优先使用markdown，其次cleaned_html，最后才用html（需要清洗）
+                            if result.markdown:
+                                content = self._clean_content(result.markdown)
+                            elif result.cleaned_html:
+                                content = self._clean_content(result.cleaned_html)
+                            elif result.html:
+                                # 原始HTML需要先清洗
+                                content = self._clean_html_content(result.html)
+                            else:
+                                content = None
                             snippet = self._clean_content((result.markdown or "")[:500]) if result.markdown else None
 
                             return CrawlResult(
@@ -326,6 +459,12 @@ class CrawlerTool:
                             )
 
                 else:
+                    if allow_http_fallback:
+                        return await self._crawl_with_http_fallback(
+                            url=url,
+                            start_time=start_time,
+                            reason="crawl4ai not available"
+                        )
                     return CrawlResult(
                         url=url,
                         success=False,
@@ -334,6 +473,21 @@ class CrawlerTool:
                     )
 
             except Exception as e:
+                # Cache runtime failure to avoid repeated noisy launch attempts.
+                error_text = str(e).lower()
+                if (
+                    "executable doesn't exist" in error_text
+                    or "playwright install" in error_text
+                    or "browsertype.launch" in error_text
+                ):
+                    self._browser_runtime_ready = False
+
+                if allow_http_fallback:
+                    return await self._crawl_with_http_fallback(
+                        url=url,
+                        start_time=start_time,
+                        reason=f"crawl4ai exception: {e}"
+                    )
                 return CrawlResult(
                     url=url,
                     success=False,
