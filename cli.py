@@ -351,6 +351,7 @@ def main():
     parser.add_argument("--lang", default="zh", choices=["en", "zh"])
     parser.add_argument("--provider", help="Provider")
     parser.add_argument("--model", help="Model")
+    parser.add_argument("--max-iterations", type=int, default=15, help="Max iterations")
     parser.add_argument("--list", action="store_true", help="List providers and models")
     args = parser.parse_args()
 
@@ -371,7 +372,7 @@ def main():
     
     # Non-interactive mode
     provider, model = shared_resolve_provider_model(keys, args.provider, args.model)
-    print(f"Starting research: {query_text} (Provider: {provider}, Model: {model})")
+    print(f"Starting research: {query_text} (Provider: {provider}, Model: {model})", flush=True)
     
     results, warnings = asyncio.run(
         execute_research(
@@ -379,7 +380,7 @@ def main():
             keys=keys, 
             provider=provider,
             model_key=model, 
-            max_iterations=15,
+            max_iterations=args.max_iterations,
             verbose=True,
             generate_bilingual=True  # Default to bilingual for testing
         )
@@ -388,13 +389,13 @@ def main():
     if results.get("status") == "completed":
         report = results.get("report", {})
         saved = ReportFormatter.save_report(report, lang="bilingual", formats=["md", "html", "pdf"])
-        print("\nResearch Completed!")
-        print(f"Words: {report.get('word_count')}")
-        print("Files saved:")
+        print("\nResearch Completed!", flush=True)
+        print(f"Words: {report.get('word_count')}", flush=True)
+        print("Files saved:", flush=True)
         for k, p in saved.items():
-            print(f"- {p}")
+            print(f"- {p}", flush=True)
     else:
-        print(f"Research failed: {results.get('error')}")
+        print(f"Research failed: {results.get('error')}", flush=True)
     
     return 0
 

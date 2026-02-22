@@ -149,65 +149,76 @@ class QueryAnalystAgent(BaseAgent):
             )
 
     async def _analyze_query(self, query: str) -> Dict[str, Any]:
-        """Analyze a query to extract key information."""
-        # For now, use a structured approach
-        # In a full implementation, this would use an LLM
+        """Analyze a query using LLM to extract key information and generate sub-queries."""
 
-        # Extract words and identify potential concepts
-        words = query.lower().split()
+        prompt = f"""
+        Analyze the following research query: "{query}"
 
-        # Simple keyword extraction (in production, use NLP)
-        stop_words = {"the", "a", "an", "is", "are", "was", "were", "be", "been",
-                      "have", "has", "had", "do", "does", "did", "will", "would",
-                      "could", "should", "may", "might", "must", "can", "need",
-                      "about", "for", "with", "from", "by", "at", "in", "on",
-                      "to", "of", "and", "or", "but", "so", "if", "then", "what",
-                      "how", "when", "where", "why", "who", "which", "this", "that",
-                      "these", "those", "all", "some", "many", "much", "more", "most",
-                      "other", "another", "such", "only", "own", "same", "few", "between",
-                      "through", "during", "before", "after", "above", "below", "up",
-                      "down", "out", "off", "over", "under", "again", "further", "there"}
+        Your task is to decompose this query into a research plan that STAYS FOCUSED on the original topic.
 
-        key_concepts = [w for w in words if w not in stop_words and len(w) > 2]
-        key_concepts = list(set(key_concepts))[:10]  # Limit to 10 unique concepts
+        1. Identify the core intent and key concepts.
+        2. Generate 3-5 specific, targeted search queries to gather comprehensive information.
+           - Each sub-query MUST be directly related to answering the original research query.
+           - Avoid generic queries like "overview".
+           - Focus on specific aspects like facts, statistics, location, dates, and controversies.
+           - For "2026 World Cup Final Stadium", ask "Where is the 2026 World Cup Final stadium?", "MetLife Stadium 2026 World Cup capacity", etc.
+        3. Identify potential entities (people, places, organizations) that are relevant to the query.
 
-        # Generate sub-queries (simplified)
-        sub_queries = [
-            {"query": query, "purpose": "Main topic research", "priority": 1},
-        ]
+        CRITICAL: Every sub-query must contribute directly to answering the original research question. Do NOT generate tangential or off-topic queries.
 
-        # Add concept-specific queries
-        for concept in key_concepts[:3]:
-            sub_queries.append({
-                "query": f"{concept} overview",
-                "purpose": f"Explore {concept} concept",
-                "priority": 2
-            })
-
-        # Assess complexity
-        complexity = "medium"
-        if len(words) > 15 or len(key_concepts) > 7:
-            complexity = "high"
-        elif len(words) < 5:
-            complexity = "low"
-
-        return {
-            "original_query": query,
-            "key_concepts": key_concepts,
-            "entities": [],  # Would be populated by NER
-            "research_angles": [
-                "overview",
-                "details",
-                "related topics"
+        Output valid JSON only:
+        {{
+            "key_concepts": ["concept1", "concept2"],
+            "entities": [{{"name": "Entity Name", "type": "Person/Place/Org", "relevance": "High"}}],
+            "research_angles": ["angle1", "angle2"],
+            "sub_queries": [
+                {{"query": "specific search query 1", "purpose": "reason for this query - how it helps answer the original question", "priority": 1}},
+                {{"query": "specific search query 2", "purpose": "reason for this query - how it helps answer the original question", "priority": 1}}
             ],
-            "sub_queries": sub_queries,
-            "estimated_complexity": complexity,
-            "recommended_agents": [
-                "SearchExecutorAgent",
-                "SourceValidatorAgent",
-                "InformationSynthesizerAgent"
-            ]
-        }
+            "estimated_complexity": "low/medium/high"
+        }}
+        """
+        
+        try:
+            response_text = await self._call_llm(prompt)
+            
+            # Clean up potential markdown formatting in response
+            cleaned_text = response_text.strip()
+            if cleaned_text.startswith("```json"):
+                cleaned_text = cleaned_text[7:]
+            if cleaned_text.endswith("```"):
+                cleaned_text = cleaned_text[:-3]
+            
+            analysis = json.loads(cleaned_text.strip())
+            analysis["original_query"] = query
+            
+            # Fallback if no recommended_agents (though not strictly needed by current logic)
+            if "recommended_agents" not in analysis:
+                analysis["recommended_agents"] = [
+                    "SearchExecutorAgent",
+                    "SourceValidatorAgent",
+                    "InformationSynthesizerAgent"
+                ]
+                
+            return analysis
+            
+        except Exception as e:
+            print(f"LLM Query Analysis failed: {e}. Falling back to simple keywords.")
+            # Fallback to simple keyword extraction if LLM fails
+            words = query.lower().split()
+            key_concepts = [w for w in words if len(w) > 3][:5]
+            
+            return {
+                "original_query": query,
+                "key_concepts": key_concepts,
+                "entities": [],
+                "research_angles": ["General Search"],
+                "sub_queries": [
+                    {"query": query, "purpose": "General search", "priority": 1}
+                ],
+                "estimated_complexity": "low",
+                "recommended_agents": ["SearchExecutorAgent"]
+            }
 
     async def should_handoff(
         self,

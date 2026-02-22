@@ -231,7 +231,8 @@ class BaseAgent(ABC):
             model=model,
             openai_api_key=api_key,
             openai_api_base=base_url,
-            temperature=0.3
+            temperature=0.3,
+            timeout=60
         )
 
         messages = [

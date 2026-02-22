@@ -19,21 +19,12 @@ class ReportFormatter:
     # CSS styling for HTML reports
     HTML_CSS = """
     <style>
-        @font-face {
-            font-family: "MainFont";
-            src: url("C:/Windows/Fonts/msyh.ttc"); /* Microsoft YaHei for Windows */
-        }
-        @font-face {
-            font-family: "MainFont";
-            src: url("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"); /* Linux Noto */
-        }
-
         * {
             box-sizing: border-box;
         }
 
         body {
-            font-family: "MainFont", -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Microsoft YaHei', sans-serif;
+            font-family: "Microsoft YaHei", "SimSun", "Helvetica", "Arial", sans-serif;
             line-height: 1.7;
             color: #1a1a2e;
             max-width: 900px;
@@ -521,28 +512,65 @@ class ReportFormatter:
         Returns:
             Success boolean
         """
+        import os
+        from pathlib import Path
+
         try:
             from xhtml2pdf import pisa
-            
-            # Simple wrapper to handle potential font issues in xhtml2pdf
-            with open(output_path, "wb") as result_file:
+            import io
+
+            # First generate PDF in memory to check for errors
+            result_buffer = io.BytesIO()
+
+            # Capture and ignore warnings/stderr from xhtml2pdf
+            import contextlib
+            import sys
+            stderr_capture = io.StringIO()
+
+            with contextlib.redirect_stderr(stderr_capture):
                 pisa_status = pisa.CreatePDF(
                     html,
-                    dest=result_file,
+                    dest=result_buffer,
                     encoding='utf-8'
                 )
-            
-            return not pisa_status.err
+
+            # Only write to file if generation was successful and we have content
+            pdf_content = result_buffer.getvalue()
+            if not pisa_status.err and len(pdf_content) > 0:
+                # Ensure parent directory exists
+                Path(output_path).parent.mkdir(exist_ok=True, parents=True)
+
+                with open(output_path, "wb") as result_file:
+                    result_file.write(pdf_content)
+                return True
+            else:
+                # Clean up any partial file if it exists
+                if os.path.exists(output_path):
+                    try:
+                        os.remove(output_path)
+                    except:
+                        pass
+                print(f"PDF generation failed: xhtml2pdf error status={pisa_status.err}")
+                return False
+
         except ImportError:
             try:
                 # Fallback to weasyprint if available
                 from weasyprint import HTML
+                # Ensure parent directory exists
+                Path(output_path).parent.mkdir(exist_ok=True, parents=True)
                 HTML(string=html).write_pdf(output_path)
                 return True
             except ImportError:
                 print("PDF export requires 'xhtml2pdf' or 'weasyprint'. Install with: pip install xhtml2pdf")
                 return False
         except Exception as e:
+            # Clean up any partial file if it exists
+            if os.path.exists(output_path):
+                try:
+                    os.remove(output_path)
+                except:
+                    pass
             print(f"PDF generation failed: {e}")
             return False
 

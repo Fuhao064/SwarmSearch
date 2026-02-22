@@ -209,6 +209,9 @@ class ReportWriterAgent(BaseAgent):
                 red_team_analysis=red_team_analysis,
             )
 
+        # Filter findings to only those relevant to the original query
+        findings = self._filter_relevant_findings(findings, original_query)
+
         # Build sections
         sections = []
 

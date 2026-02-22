@@ -1,5 +1,6 @@
 """Information Synthesizer Agent - Integrates findings from multiple sources."""
 
+import json
 from typing import Dict, Any, List, Optional
 from datetime import datetime
 import re
@@ -116,10 +117,11 @@ class InformationSynthesizerAgent(BaseAgent):
                     confidence=0.0
                 )
 
-            # Synthesize findings
+            # Synthesize findings - pass original query for topic grounding
             synthesis = await self._synthesize_findings(
                 search_results,
-                validations
+                validations,
+                context.query
             )
 
             # Store synthesis in shared memory
@@ -175,316 +177,107 @@ class InformationSynthesizerAgent(BaseAgent):
     async def _synthesize_findings(
         self,
         search_results: List[Dict[str, Any]],
-        validations: Dict[str, Any]
+        validations: Dict[str, Any],
+        original_query: str
     ) -> Dict[str, Any]:
-        """Synthesize findings from search results."""
-        # Collect all unique sources
-        all_sources = set()
+        """Synthesize findings from search results using LLM."""
+        # Collect all snippets
         all_snippets = []
+        all_sources = set()
 
         for group in search_results:
-            sub_query = group.get("sub_query", {})
-            results = group.get("results", [])
-
-            for result in results:
-                url = str(result.get("url", "") or "").strip()
-                title = str(result.get("title", "") or "").strip()
-                snippet = str(result.get("snippet", "") or "").strip()
-                content = str(result.get("content", "") or "").strip()
-
-                effective_snippet = snippet or content[:500] or title
-                if not effective_snippet and not url:
-                    continue
-
+            for result in group.get("results", []):
+                url = str(result.get("url", "")).strip()
                 if url:
                     all_sources.add(url)
-                all_snippets.append({
-                    "query": sub_query.get("query", ""),
-                    "url": url,
-                    "title": title,
-                    "snippet": effective_snippet,
-                    "relevance": result.get("relevance_score", 0)
-                })
 
-        # Get credible sources from validations
-        credible_sources = set()
-        if validations and "validations" in validations:
-            for v in validations["validations"]:
-                if v.get("credibility_level") in ["high", "medium"]:
-                    credible_sources.add(v.get("url", ""))
+                snippet = result.get("snippet", "") or result.get("content", "") or ""
+                if snippet:
+                    all_snippets.append(f"- [{result.get('title', 'Source')}]({url}): {snippet[:400]}")
 
-        # Identify key concepts from snippets
-        key_concepts = self._extract_key_concepts(all_snippets)
+        # Limit context size
+        context_text = "\n".join(all_snippets[:30]) # Limit to top 30 snippets to fit in context
 
-        # Identify patterns
-        patterns = self._identify_patterns(all_snippets)
+        prompt = f"""
+        You are a Research Synthesizer. Your sole goal is to answer the ORIGINAL RESEARCH QUERY using only the provided search results.
 
-        # Detect conflicts
-        conflicts = self._detect_conflicts(all_snippets)
+        ORIGINAL RESEARCH QUERY: {original_query}
 
-        # Identify knowledge gaps
-        gaps = self._identify_gaps(all_snippets, key_concepts)
+        Search Results:
+        {context_text}
 
-        # Generate key findings
-        key_findings = self._generate_key_findings(
-            all_snippets, key_concepts, credible_sources
-        )
+        Your task:
+        1. Extract specific, factual findings that DIRECTLY RELATE to the original query.
+           - Only include findings that help answer the original research question.
+           - Exclude any information that is off-topic or irrelevant.
+           - Avoid generic statements like "Multiple sources say...". Instead, say "The 2026 World Cup final will be held at MetLife Stadium."
+        2. Identify patterns or consensus that specifically address the original query.
+        3. Note any conflicts or contradictions in the evidence related to the query.
+        4. Identify knowledge gaps - what specific information is MISSING that would help answer the original query?
+        5. Assess overall confidence in the findings (0.0 to 1.0), based on source quality and consensus about the query.
 
-        # Calculate overall confidence
-        overall_confidence = self._calculate_overall_confidence(
-            len(all_sources),
-            len(credible_sources),
-            len(conflicts),
-            len(gaps)
-        )
+        CRITICAL: Stay laser-focused on the ORIGINAL RESEARCH QUERY. Do NOT synthesize information that doesn't help answer it.
 
-        return {
-            "key_findings": key_findings,
-            "patterns": patterns,
-            "conflicts": conflicts,
-            "knowledge_gaps": gaps,
-            "key_concepts": key_concepts,
-            "source_summary": {
-                "total_sources": len(all_sources),
-                "credible_sources": len(credible_sources),
-                "total_snippets": len(all_snippets)
-            },
-            "overall_confidence": overall_confidence
-        }
+        Output valid JSON only:
+        {{
+            "key_findings": [
+                {{
+                    "topic": "Brief topic related to the query",
+                    "content": "Detailed factual finding that answers part of the original query.",
+                    "confidence": 0.9,
+                    "sources": ["url1"]
+                }}
+            ],
+            "patterns": [
+                {{"type": "consensus", "description": "All sources agree on X which relates to the query."}}
+            ],
+            "conflicts": [],
+            "knowledge_gaps": [
+                {{"description": "Missing information about X which is needed to fully answer the query.", "severity": "medium"}}
+            ],
+            "overall_confidence": 0.85
+        }}
+        """
 
-    def _extract_key_concepts(self, snippets: List[Dict[str, Any]]) -> List[str]:
-        """Extract key concepts from snippets."""
-        # Simple word frequency approach
-        word_counts = {}
-        stop_words = {"the", "and", "for", "are", "but", "not", "you", "all",
-                      "can", "had", "her", "was", "one", "our", "out", "day",
-                      "get", "has", "him", "his", "how", "its", "may", "new",
-                      "now", "old", "see", "two", "who", "boy", "did", "she",
-                      "use", "her", "way", "many", "oil", "sit", "set", "run"}
-
-        for snippet in snippets:
-            text = f"{snippet.get('title', '')} {snippet.get('snippet', '')}"
-            words = re.findall(r'\b[a-zA-Z]{4,}\b', text.lower())
-
-            for word in words:
-                if word not in stop_words:
-                    word_counts[word] = word_counts.get(word, 0) + 1
-
-        # Return top concepts
-        sorted_words = sorted(word_counts.items(), key=lambda x: x[1], reverse=True)
-        return [word for word, count in sorted_words[:10]]
-
-    def _identify_patterns(self, snippets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Identify patterns in the data."""
-        patterns = []
-
-        # Look for common themes across queries
-        query_groups = {}
-        for snippet in snippets:
-            query = snippet.get("query", "")
-            if query not in query_groups:
-                query_groups[query] = []
-            query_groups[query].append(snippet)
-
-        # Identify if different queries converge on similar sources
-        source_queries = {}
-        for snippet in snippets:
-            url = snippet.get("url", "")
-            if url not in source_queries:
-                source_queries[url] = set()
-            source_queries[url].add(snippet.get("query", ""))
-
-        # Find sources cited by multiple queries (convergence)
-        convergent_sources = [
-            {"url": url, "queries": list(queries)}
-            for url, queries in source_queries.items()
-            if len(queries) > 1
-        ]
-
-        if convergent_sources:
-            patterns.append({
-                "type": "convergence",
-                "description": "Multiple queries reference the same sources",
-                "sources": convergent_sources[:5],
-                "significance": "high"
-            })
-
-        # Check for consistent information across sources
-        patterns.append({
-            "type": "coverage",
-            "description": f"Analyzed {len(snippets)} content snippets from {len(set(s.get('url', '') for s in snippets))} sources",
-            "total_snippets": len(snippets),
-            "unique_sources": len(set(s.get("url", "") for s in snippets)),
-            "significance": "medium"
-        })
-
-        return patterns
-
-    def _detect_conflicts(self, snippets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Detect conflicts or contradictions in the data."""
-        # Simplified conflict detection
-        # In production, would use NLP for semantic contradiction detection
-
-        conflicts = []
-
-        # Group by query to check for divergent information
-        query_results = {}
-        for snippet in snippets:
-            query = snippet.get("query", "")
-            if query not in query_results:
-                query_results[query] = []
-            query_results[query].append(snippet)
-
-        # Check for significantly different relevance scores for same query
-        for query, results in query_results.items():
-            if len(results) > 1:
-                scores = [r.get("relevance", 0) for r in results]
-                if max(scores) - min(scores) > 0.5:
-                    conflicts.append({
-                        "type": "relevance_divergence",
-                        "query": query,
-                        "description": "Significant variation in relevance scores",
-                        "max_score": max(scores),
-                        "min_score": min(scores),
-                        "severity": "low"
-                    })
-
-        return conflicts
-
-    def _identify_gaps(
-        self,
-        snippets: List[Dict[str, Any]],
-        key_concepts: List[str]
-    ) -> List[Dict[str, Any]]:
-        """Identify knowledge gaps."""
-        gaps = []
-
-        # Check coverage of key concepts
-        concept_coverage = {}
-        for concept in key_concepts:
-            concept_coverage[concept] = 0
-
-        for snippet in snippets:
-            text = f"{snippet.get('title', '')} {snippet.get('snippet', '')}".lower()
-            for concept in key_concepts:
-                if concept in text:
-                    concept_coverage[concept] += 1
-
-        # Identify under-covered concepts
-        for concept, count in concept_coverage.items():
-            if count < 2:
-                gaps.append({
-                    "type": "concept_coverage",
-                    "concept": concept,
-                    "description": f"Limited coverage of '{concept}' in search results",
-                    "current_sources": count,
-                    "severity": "medium"
-                })
-
-        # Check for diversity of sources
-        domains = set()
-        for snippet in snippets:
-            url = snippet.get("url", "")
-            domain = self._extract_domain(url)
-            if domain:
-                domains.add(domain)
-
-        if len(domains) < 3 and len(snippets) > 5:
-            gaps.append({
-                "type": "source_diversity",
-                "description": "Limited diversity of source domains",
-                "unique_domains": len(domains),
-                "total_sources": len(snippets),
-                "severity": "low"
-            })
-
-        return gaps
-
-    def _extract_domain(self, url: str) -> str:
-        """Extract domain from URL."""
         try:
-            parsed = urlparse(url)
-            domain = parsed.netloc.lower()
-            if domain.startswith("www."):
-                domain = domain[4:]
-            return domain
-        except Exception:
-            return ""
+            response_text = await self._call_llm(prompt)
+            
+            # Clean up JSON
+            cleaned_text = response_text.strip()
+            if cleaned_text.startswith("```json"):
+                cleaned_text = cleaned_text[7:]
+            if cleaned_text.endswith("```"):
+                cleaned_text = cleaned_text[:-3]
+                
+            synthesis = json.loads(cleaned_text.strip())
+            
+            # Enrich with source summary (metadata)
+            synthesis["source_summary"] = {
+                "total_sources": len(all_sources),
+                "credible_sources": len(all_sources), # Simplified
+                "total_snippets": len(all_snippets)
+            }
+            
+            # Fill in key_concepts from findings topics for backward compatibility
+            synthesis["key_concepts"] = [f.get("topic") for f in synthesis.get("key_findings", [])]
+            
+            return synthesis
 
-    def _generate_key_findings(
-        self,
-        snippets: List[Dict[str, Any]],
-        key_concepts: List[str],
-        credible_sources: set
-    ) -> List[Dict[str, Any]]:
-        """Generate key findings from snippets."""
-        findings = []
+        except Exception as e:
+            print(f"LLM Synthesis failed: {e}. Falling back to empty synthesis.")
+            return {
+                "key_findings": [],
+                "patterns": [],
+                "conflicts": [],
+                "knowledge_gaps": [],
+                "overall_confidence": 0.0,
+                "key_concepts": [],
+                "source_summary": {"total_sources": len(all_sources)}
+            }
 
-        # Group snippets by concept
-        concept_snippets = {}
-        for concept in key_concepts:
-            concept_snippets[concept] = []
-
-        for snippet in snippets:
-            text = f"{snippet.get('title', '')} {snippet.get('snippet', '')}".lower()
-            url = snippet.get("url", "")
-
-            for concept in key_concepts:
-                if concept in text:
-                    concept_snippets[concept].append({
-                        **snippet,
-                        "is_credible": url in credible_sources
-                    })
-
-        # Generate findings for each concept with sufficient coverage
-        for concept, snippets_list in concept_snippets.items():
-            if len(snippets_list) >= 2:
-                # Calculate average relevance
-                avg_relevance = sum(
-                    s.get("relevance", 0) for s in snippets_list
-                ) / len(snippets_list)
-
-                # Count credible sources
-                credible_count = sum(
-                    1 for s in snippets_list if s.get("is_credible", False)
-                )
-
-                findings.append({
-                    "topic": concept,
-                    "content": f"Multiple sources indicate '{concept}' is a significant aspect of the research topic.",
-                    "sources": [s.get("url", "") for s in snippets_list[:5]],
-                    "confidence": min(avg_relevance + (credible_count / len(snippets_list)) * 0.3, 1.0),
-                    "source_count": len(snippets_list),
-                    "credible_sources": credible_count
-                })
-
-        # Sort by confidence
-        findings.sort(key=lambda x: x["confidence"], reverse=True)
-
-        return findings[:10]  # Limit to top 10 findings
-
-    def _calculate_overall_confidence(
-        self,
-        total_sources: int,
-        credible_sources: int,
-        conflict_count: int,
-        gap_count: int
-    ) -> float:
-        """Calculate overall confidence score."""
-        if total_sources == 0:
-            return 0.0
-
-        # Base confidence from credible sources
-        base_confidence = credible_sources / total_sources
-
-        # Penalize for conflicts
-        conflict_penalty = min(conflict_count * 0.1, 0.3)
-
-        # Penalize for gaps
-        gap_penalty = min(gap_count * 0.05, 0.2)
-
-        confidence = base_confidence - conflict_penalty - gap_penalty
-        return max(0.0, min(1.0, confidence))
+    # Removed obsolete statistical methods to keep code clean
+    # _extract_key_concepts, _identify_patterns, _detect_conflicts, _identify_gaps, 
+    # _generate_key_findings, _calculate_overall_confidence are no longer used.
 
     async def should_handoff(
         self,
