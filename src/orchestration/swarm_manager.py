@@ -119,6 +119,7 @@ class SwarmManager:
 
         try:
             # Create initial context
+            print(f"[DEBUG] Creating initial context...", flush=True)
             context = AgentContext(
                 query=query,
                 shared_memory=self.shared_memory,
@@ -126,26 +127,45 @@ class SwarmManager:
                 metadata={"session_id": session_id, **(metadata or {})}
             )
 
+            print(f"[DEBUG] Loading async context...", flush=True)
             await context.load_async()
 
             # Execute research workflow
             current_agent_name = starting_agent
             iteration = 0
 
+            print(f"[DEBUG] Starting research workflow, max_iterations={max_iterations}", flush=True)
+
             while iteration < max_iterations:
+                print(f"\n[DEBUG] === Iteration {iteration + 1}/{max_iterations} ===", flush=True)
+                print(f"[DEBUG] Current agent: {current_agent_name}", flush=True)
+
                 # Get current agent
                 agent = self.agents.get(current_agent_name)
                 if not agent:
                     raise ValueError(f"Agent {current_agent_name} not found")
+                print(f"[DEBUG] Agent found: {agent.name}", flush=True)
 
                 # Update session state
                 self.active_research[session_id]["current_agent"] = current_agent_name
                 self.active_research[session_id]["iterations"] = iteration
 
                 # Execute agent
+                print(f"[DEBUG] Calling agent.execute()...", flush=True)
                 emit_progress("agent_started", agent=current_agent_name, iteration=iteration)
-                result = await agent.execute(context)
+
+                try:
+                    result = await asyncio.wait_for(
+                        agent.execute(context),
+                        timeout=120.0  # 2 minutes timeout per agent
+                    )
+                    print(f"[DEBUG] Agent.execute() completed", flush=True)
+                except asyncio.TimeoutError:
+                    print(f"[ERROR] Agent {current_agent_name} timed out after 120s!", flush=True)
+                    raise
+
                 self.metrics["total_agent_executions"] += 1
+                print(f"[DEBUG] Agent result success: {result.success}", flush=True)
                 emit_progress(
                     "agent_completed",
                     agent=current_agent_name,
@@ -155,11 +175,14 @@ class SwarmManager:
                 )
 
                 # Check for handoff
+                print(f"[DEBUG] Checking for handoff...", flush=True)
                 handoff_request = await agent.should_handoff(context, result)
 
                 if handoff_request:
+                    print(f"[DEBUG] Handoff requested: {handoff_request.from_agent} -> {handoff_request.to_agent}", flush=True)
                     # Execute handoff
                     handoff_result = await self.handoff_manager.request_handoff(handoff_request)
+                    print(f"[DEBUG] Handoff result: {handoff_result.success}", flush=True)
 
                     # Record handoff
                     self.active_research[session_id]["handoff_history"].append({
@@ -173,6 +196,7 @@ class SwarmManager:
                     if handoff_result.success:
                         # Switch to next agent
                         current_agent_name = handoff_request.to_agent
+                        print(f"[DEBUG] Switching to agent: {current_agent_name}", flush=True)
 
                         # Update context with handoff info
                         await context.record_handoff({
@@ -183,6 +207,7 @@ class SwarmManager:
                         })
                     else:
                         # Handoff failed, stop iteration
+                        print(f"[DEBUG] Handoff failed!", flush=True)
                         emit_progress(
                             "handoff_failed",
                             from_agent=handoff_request.from_agent,
@@ -191,30 +216,38 @@ class SwarmManager:
                         )
                         break
                 else:
+                    print(f"[DEBUG] No handoff requested", flush=True)
                     # No handoff requested, check if we should continue
                     if current_agent_name == "ReportWriterAgent" and result.success:
+                        print(f"[DEBUG] ReportWriterAgent completed, finishing", flush=True)
                         # Report writer completed, we're done
                         break
 
                 iteration += 1
+                print(f"[DEBUG] Moving to next iteration: {iteration}", flush=True)
 
             # Get final report
+            print(f"[DEBUG] Reading final report from shared memory...", flush=True)
             final_report = await self.shared_memory.read(
                 "final_report",
                 "ReportWriterAgent",
                 None
             ) or {}
 
+            print(f"[DEBUG] Final report type: {type(final_report)}", flush=True)
             has_valid_report = (
                 isinstance(final_report, dict)
                 and bool(str(final_report.get("markdown", "")).strip())
             )
+            print(f"[DEBUG] Has valid report: {has_valid_report}", flush=True)
             if not has_valid_report:
+                print(f"[DEBUG] Report content: {str(final_report)[:200]}...", flush=True)
                 raise RuntimeError(
                     "Research completed without generating a valid final report."
                 )
 
             # Mark session as complete
+            print(f"[DEBUG] Marking session as complete...", flush=True)
             self.active_research[session_id]["status"] = "completed"
             self.active_research[session_id]["completed_at"] = datetime.now().isoformat()
             self.metrics["successful_completions"] += 1

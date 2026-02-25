@@ -134,11 +134,13 @@ class MasterAgent(BaseAgent):
         This is the main entry point for the Master Agent.
         It analyzes the query, creates a plan, and delegates to specialist agents.
         """
+        print(f"[DEBUG] MasterAgent.execute() started", flush=True)
         start_time = datetime.now()
         self.current_phase = "analyzing"
 
         try:
             # Store the query in shared memory
+            print(f"[DEBUG] MasterAgent: Storing original query in shared memory...", flush=True)
             await self.shared_memory.write(
                 "original_query",
                 context.query,
@@ -146,20 +148,27 @@ class MasterAgent(BaseAgent):
             )
 
             # Create research plan
+            print(f"[DEBUG] MasterAgent: Creating research plan...", flush=True)
             self.current_phase = "planning"
             await self._create_research_plan(context)
+            print(f"[DEBUG] MasterAgent: Research plan created with {len(self.research_plan)} phases", flush=True)
 
             # Execute the plan by delegating to specialist agents
+            print(f"[DEBUG] MasterAgent: Executing research plan...", flush=True)
             self.current_phase = "executing"
             execution_result = await self._execute_research_plan(context)
+            print(f"[DEBUG] MasterAgent: Research plan executed", flush=True)
 
             # Integrate results
+            print(f"[DEBUG] MasterAgent: Integrating results...", flush=True)
             self.current_phase = "integrating"
             final_output = await self._integrate_results(context, execution_result)
+            print(f"[DEBUG] MasterAgent: Results integrated", flush=True)
 
             duration = (datetime.now() - start_time).total_seconds()
 
             self.current_phase = "completed"
+            print(f"[DEBUG] MasterAgent.execute() completed in {duration:.1f}s", flush=True)
 
             return AgentResult(
                 success=True,
@@ -264,17 +273,24 @@ class MasterAgent(BaseAgent):
         context: AgentContext
     ) -> Dict[str, Any]:
         """Execute the research plan by delegating to specialist agents."""
+        print(f"[DEBUG] MasterAgent._execute_research_plan() started", flush=True)
         completed_tasks = []
         failed_tasks = []
 
         # Get configuration from metadata
         enable_red_team = context.metadata.get("enable_red_team", True)
+        print(f"[DEBUG] Enable red team: {enable_red_team}", flush=True)
+        print(f"[DEBUG] Research plan has {len(self.research_plan)} phases", flush=True)
 
-        for task_def in self.research_plan:
+        for task_idx, task_def in enumerate(self.research_plan):
+            print(f"\n[DEBUG] === Processing task {task_idx + 1}/{len(self.research_plan)} ===", flush=True)
+            print(f"[DEBUG] Task: {task_def['name']} -> {task_def['agent']}", flush=True)
+
             # Check if task should be skipped
             if task_def.get("conditional", False):
                 # Skip red team if disabled
                 if task_def.get("name") == "red_team_validation" and not enable_red_team:
+                    print(f"[DEBUG] Skipping red team validation (disabled)", flush=True)
                     continue
 
             # Create task assignment
@@ -288,6 +304,7 @@ class MasterAgent(BaseAgent):
             )
 
             self.task_assignments[task_id] = assignment
+            print(f"[DEBUG] Emitting task_started event...", flush=True)
             self._emit_progress(
                 context,
                 "task_started",
@@ -299,11 +316,13 @@ class MasterAgent(BaseAgent):
 
             # Delegate to specialist agent via handoff
             try:
+                print(f"[DEBUG] Calling _delegate_to_specialist({task_def['agent']})...", flush=True)
                 await self._delegate_to_specialist(
                     context,
                     assignment,
                     task_def['agent']
                 )
+                print(f"[DEBUG] _delegate_to_specialist completed successfully", flush=True)
                 assignment.status = "completed"
                 completed_tasks.append(task_id)
                 self._emit_progress(
@@ -314,6 +333,9 @@ class MasterAgent(BaseAgent):
                     target_agent=task_def["agent"],
                 )
             except Exception as e:
+                print(f"[DEBUG] _delegate_to_specialist failed: {e}", flush=True)
+                import traceback
+                traceback.print_exc()
                 assignment.status = "failed"
                 assignment.error = str(e)
                 failed_tasks.append(task_id)
@@ -341,7 +363,9 @@ class MasterAgent(BaseAgent):
         target_agent_name: str
     ):
         """Delegate a task to a specialist agent via handoff."""
+        print(f"[DEBUG] _delegate_to_specialist({target_agent_name})", flush=True)
         # Prepare deliverables for handoff
+        print(f"[DEBUG] Preparing deliverables...", flush=True)
         deliverables = {
             "task_assignment": {
                 "task_id": assignment.task_id,
@@ -354,6 +378,7 @@ class MasterAgent(BaseAgent):
         }
 
         # Create handoff request
+        print(f"[DEBUG] Creating handoff request...", flush=True)
         handoff_request = HandoffRequest(
             from_agent=self.name,
             to_agent=target_agent_name,
@@ -366,15 +391,20 @@ class MasterAgent(BaseAgent):
         )
 
         # Execute handoff
+        print(f"[DEBUG] Requesting handoff...", flush=True)
         result = await self.handoff_manager.request_handoff(handoff_request)
 
         if not result.success:
+            print(f"[DEBUG] Handoff failed: {result.message}", flush=True)
             raise Exception(f"Handoff failed: {result.message}")
+        print(f"[DEBUG] Handoff succeeded", flush=True)
 
         # Execute specialist after a successful handoff.
+        print(f"[DEBUG] Getting target agent: {target_agent_name}", flush=True)
         target_agent = self.handoff_manager.get_agent(target_agent_name)
         if target_agent is None:
             raise Exception(f"Target agent not available: {target_agent_name}")
+        print(f"[DEBUG] Target agent found: {target_agent.name}", flush=True)
 
         original_agent_name = context.agent_name
         original_task_meta = context.metadata.get("task_assignment")
@@ -392,11 +422,18 @@ class MasterAgent(BaseAgent):
                 task_id=assignment.task_id,
                 specialist=target_agent_name,
             )
-            specialist_timeout = float(os.getenv("SPECIALIST_TIMEOUT", "45"))
+            print(f"[DEBUG] Calling {target_agent_name}.execute()...", flush=True)
+            # Give ReportWriterAgent more time
+            if target_agent_name == "ReportWriterAgent":
+                specialist_timeout = float(os.getenv("SPECIALIST_TIMEOUT", "300"))  # 5 minutes
+            else:
+                specialist_timeout = float(os.getenv("SPECIALIST_TIMEOUT", "120"))  # 2 minutes
+            print(f"[DEBUG] Specialist timeout: {specialist_timeout}s", flush=True)
             specialist_result = await asyncio.wait_for(
                 target_agent.execute(context),
                 timeout=specialist_timeout,
             )
+            print(f"[DEBUG] Specialist execute() returned", flush=True)
 
             if not specialist_result.success:
                 assignment.status = "failed"

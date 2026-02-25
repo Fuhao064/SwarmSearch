@@ -130,7 +130,7 @@ def print_research_settings(settings: Dict[str, Any]):
 
   {Icons.GEAR} 最大迭代次数: {Colors.BRIGHT_CYAN}{settings.get('max_iterations', 15)}{Colors.RESET}
   {Icons.GEAR} 模型提供商:   {Colors.BRIGHT_CYAN}{settings.get('provider', 'alibaba')}{Colors.RESET}
-  {Icons.GEAR} 模型名称:      {Colors.BRIGHT_CYAN}{settings.get('model', 'qwen-flash')}{Colors.RESET}
+  {Icons.GEAR} 模型名称:      {Colors.BRIGHT_CYAN}{settings.get('model', 'qwen3.5-plus')}{Colors.RESET}
   {Icons.GEAR} 输出格式:       {Colors.BRIGHT_CYAN}{settings.get('output_format', 'markdown')}{Colors.RESET}
 """)
 
@@ -278,7 +278,7 @@ class SwarmSearchApp:
         self.settings = {
             'max_iterations': 15,
             'provider': os.getenv('LLM_PROVIDER', 'alibaba'),
-            'model': os.getenv('LLM_MODEL_KEY', 'qwen-flash'),
+            'model': os.getenv('LLM_MODEL_KEY', 'qwen3.5-plus'),
             'output_format': 'markdown'
         }
         self.history: List[Dict[str, Any]] = []
@@ -426,7 +426,7 @@ class SwarmSearchApp:
                 input(f"\n{Colors.DIM}按回车继续...{Colors.RESET}")
             elif choice == '3':
                 models_by_provider = {
-                    'alibaba': ['qwen-flash', 'deepseek-v3.2'],
+                    'alibaba': ['qwen3.5-plus', 'qwen-flash', 'deepseek-v3.2'],
                     'baidu': ['ernie-speed-128k', 'ernie-4.5-turbo-128k'],
                     'zhipuai': ['GLM-4.7-Flash'],
                     'google': ['gemini-2.5-flash'],

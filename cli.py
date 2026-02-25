@@ -144,6 +144,8 @@ async def execute_research(
         max_iterations=max_iterations,
         verbose=verbose,
         progress_callback=progress_callback,
+        enable_visualization=True,
+        visualization_output_dir="reports",
         # Metadata for ReportWriterAgent
         metadata={
             "generate_bilingual": generate_bilingual,

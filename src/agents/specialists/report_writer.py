@@ -80,48 +80,62 @@ class ReportWriterAgent(BaseAgent):
 
     async def execute(self, context: AgentContext) -> AgentResult:
         """Execute report writing."""
+        print(f"[DEBUG] ReportWriterAgent.execute() started", flush=True)
         start_time = datetime.now()
 
         try:
             # Get all findings from context
+            print(f"[DEBUG] Getting findings from context...", flush=True)
             findings = context.findings
+            print(f"[DEBUG] Findings count: {len(findings)}", flush=True)
 
             # Get synthesis results
+            print(f"[DEBUG] Getting synthesis_results from shared memory...", flush=True)
             synthesis = await self.shared_memory.read(
                 "synthesis_results",
                 self.name,
                 {}
             )
+            print(f"[DEBUG] Synthesis loaded: {list(synthesis.keys()) if synthesis else 'None'}", flush=True)
 
             # Get deep research results if available
+            print(f"[DEBUG] Getting deep_research_results from shared memory...", flush=True)
             deep_research = await self.shared_memory.read(
                 "deep_research_results",
                 self.name,
                 None
             )
+            print(f"[DEBUG] Deep research loaded: {deep_research is not None}", flush=True)
 
             # Get source validations
+            print(f"[DEBUG] Getting source_validations from shared memory...", flush=True)
             validations = await self.shared_memory.read(
                 "source_validations",
                 self.name,
                 {}
             )
+            print(f"[DEBUG] Validations loaded: {list(validations.keys()) if validations else 'None'}", flush=True)
 
             # Get red team analysis
+            print(f"[DEBUG] Getting red_team_analysis from shared memory...", flush=True)
             red_team_analysis = await self.shared_memory.read(
                 "red_team_analysis",
                 self.name,
                 None
             )
+            print(f"[DEBUG] Red team loaded: {red_team_analysis is not None}", flush=True)
 
             # Get raw search results for evidence grounding
+            print(f"[DEBUG] Getting search_results from shared memory...", flush=True)
             search_results = await self.shared_memory.read(
                 "search_results",
                 self.name,
                 []
             )
+            print(f"[DEBUG] Search results loaded: {len(search_results) if search_results else 0}", flush=True)
 
             # Generate the report
+            print(f"[DEBUG] Calling _generate_report...", flush=True)
             report = await self._generate_report(
                 context.query,
                 findings,
@@ -131,6 +145,7 @@ class ReportWriterAgent(BaseAgent):
                 red_team_analysis,
                 search_results
             )
+            print(f"[DEBUG] _generate_report completed", flush=True)
             
             # Handle translation if requested
             if context.metadata.get("generate_bilingual", False):
@@ -198,7 +213,13 @@ class ReportWriterAgent(BaseAgent):
         search_results: Optional[List[Dict[str, Any]]] = None
     ) -> Dict[str, Any]:
         """Generate the research report."""
+        print(f"[DEBUG] ReportWriterAgent._generate_report() started", flush=True)
+        print(f"[DEBUG]   original_query: {original_query[:50]}...", flush=True)
+        print(f"[DEBUG]   findings count: {len(findings)}", flush=True)
+        print(f"[DEBUG]   synthesis keys: {list(synthesis.keys()) if synthesis else 'None'}", flush=True)
+
         evidence_entries = self._extract_evidence_entries(search_results or [])
+        print(f"[DEBUG]   evidence_entries count: {len(evidence_entries)}", flush=True)
         if not evidence_entries:
             return self._generate_insufficient_data_report(
                 original_query=original_query,
@@ -210,7 +231,8 @@ class ReportWriterAgent(BaseAgent):
             )
 
         # Filter findings to only those relevant to the original query
-        findings = self._filter_relevant_findings(findings, original_query)
+        # findings = self._filter_relevant_findings(findings, original_query)
+        # Note: _filter_relevant_findings method is not implemented, skipping filtering
 
         # Build sections
         sections = []
