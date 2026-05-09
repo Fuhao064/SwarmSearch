@@ -6,7 +6,66 @@ from datetime import datetime
 import asyncio
 import copy
 import json
+import logging
 from collections import defaultdict
+
+logger = logging.getLogger(__name__)
+
+
+class _RWLock:
+    """Per-key reader-writer lock using asyncio primitives.
+
+    Multiple readers can hold the lock simultaneously.
+    Writers get exclusive access.
+
+    Usage is via async context managers that hold the internal lock for the
+    entire duration of the protected operation, eliminating race windows
+    between acquire and release.
+    """
+
+    def __init__(self):
+        self._cond = asyncio.Condition()
+        self._readers = 0
+        self._writer_active = False
+
+    class _ReadContext:
+        def __init__(self, lock: "_RWLock"):
+            self._lock = lock
+
+        async def __aenter__(self):
+            async with self._lock._cond:
+                while self._lock._writer_active:
+                    await self._lock._cond.wait()
+                self._lock._readers += 1
+            return self
+
+        async def __aexit__(self, *args):
+            async with self._lock._cond:
+                self._lock._readers -= 1
+                if self._lock._readers == 0:
+                    self._lock._cond.notify_all()
+
+    class _WriteContext:
+        def __init__(self, lock: "_RWLock"):
+            self._lock = lock
+
+        async def __aenter__(self):
+            async with self._lock._cond:
+                while self._lock._writer_active or self._lock._readers > 0:
+                    await self._lock._cond.wait()
+                self._lock._writer_active = True
+            return self
+
+        async def __aexit__(self, *args):
+            async with self._lock._cond:
+                self._lock._writer_active = False
+                self._lock._cond.notify_all()
+
+    def read_lock(self):
+        return self._ReadContext(self)
+
+    def write_lock(self):
+        return self._WriteContext(self)
 
 
 @dataclass
@@ -48,13 +107,18 @@ class MemoryAccessLog:
 
 
 class SharedMemory:
-    """Shared memory system for inter-agent communication."""
+    """Shared memory system for inter-agent communication.
+
+    Uses per-key reader-writer locks to allow concurrent reads
+    while ensuring exclusive writes.
+    """
 
     def __init__(self, namespace: str = "default"):
         self.namespace = namespace
         self._data: Dict[str, MemoryEntry] = {}
         self._access_log: List[MemoryAccessLog] = []
-        self._lock = asyncio.Lock()
+        self._locks: Dict[str, _RWLock] = {}
+        self._global_lock = asyncio.Lock()
         self._subscribers: Dict[str, List[Callable]] = defaultdict(list)
         self._metrics = {
             "total_writes": 0,
@@ -63,6 +127,12 @@ class SharedMemory:
             "bytes_written": 0,
             "bytes_read": 0
         }
+
+    def _get_lock(self, key: str) -> _RWLock:
+        """Get or create a per-key RWLock. Must be called under _global_lock."""
+        if key not in self._locks:
+            self._locks[key] = _RWLock()
+        return self._locks[key]
 
     async def write(
         self,
@@ -73,7 +143,11 @@ class SharedMemory:
         expires_in: Optional[int] = None
     ) -> bool:
         """Write a value to shared memory."""
-        async with self._lock:
+        # Acquire per-key write lock
+        async with self._global_lock:
+            lock = self._get_lock(key)
+
+        async with lock.write_lock():
             timestamp = datetime.now().isoformat()
 
             # Calculate expiry time if provided
@@ -108,10 +182,10 @@ class SharedMemory:
                 value_size=value_size
             ))
 
-            # Notify subscribers
-            await self._notify_subscribers(key, value, agent_name)
+        # Notify subscribers OUTSIDE the lock to avoid deadlock
+        await self._notify_subscribers(key, value, agent_name)
 
-            return True
+        return True
 
     async def read(
         self,
@@ -120,7 +194,10 @@ class SharedMemory:
         default: Any = None
     ) -> Any:
         """Read a value from shared memory."""
-        async with self._lock:
+        async with self._global_lock:
+            lock = self._get_lock(key)
+
+        async with lock.read_lock():
             entry = self._data.get(key)
 
             if entry is None:
@@ -155,7 +232,10 @@ class SharedMemory:
         agent_name: str
     ) -> bool:
         """Delete a value from shared memory."""
-        async with self._lock:
+        async with self._global_lock:
+            lock = self._get_lock(key)
+
+        async with lock.write_lock():
             if key not in self._data:
                 return False
 
@@ -179,9 +259,20 @@ class SharedMemory:
         tag: Optional[str] = None
     ) -> Dict[str, Any]:
         """Get all values from shared memory, optionally filtered by tag."""
-        async with self._lock:
-            result = {}
-            for key, entry in list(self._data.items()):
+        # Snapshot keys under global lock
+        async with self._global_lock:
+            keys = list(self._data.keys())
+
+        result = {}
+        for key in keys:
+            async with self._global_lock:
+                lock = self._get_lock(key)
+
+            async with lock.read_lock():
+                entry = self._data.get(key)
+                if entry is None:
+                    continue
+
                 if entry.is_expired():
                     del self._data[key]
                     continue
@@ -192,7 +283,7 @@ class SharedMemory:
                 result[key] = copy.deepcopy(entry.value)
                 entry.touch()
 
-            return result
+        return result
 
     async def get_keys(
         self,
@@ -200,7 +291,7 @@ class SharedMemory:
         pattern: Optional[str] = None
     ) -> List[str]:
         """Get all keys in shared memory, optionally filtered by pattern."""
-        async with self._lock:
+        async with self._global_lock:
             keys = list(self._data.keys())
 
             if pattern:
@@ -215,7 +306,10 @@ class SharedMemory:
         agent_name: str
     ) -> bool:
         """Check if a key exists in shared memory."""
-        async with self._lock:
+        async with self._global_lock:
+            lock = self._get_lock(key)
+
+        async with lock.read_lock():
             entry = self._data.get(key)
             if entry is None:
                 return False
@@ -273,8 +367,9 @@ class SharedMemory:
 
     async def clear(self, agent_name: str) -> bool:
         """Clear all data from shared memory."""
-        async with self._lock:
+        async with self._global_lock:
             self._data.clear()
+            self._locks.clear()
             self._access_log.append(MemoryAccessLog(
                 action="clear",
                 key="*",

@@ -1,11 +1,15 @@
 """Report Writer Agent - Generates comprehensive research reports."""
 
 from typing import Dict, Any, List, Optional
+import logging
 from datetime import datetime
 from urllib.parse import urlparse
 
 from ..base import BaseAgent, AgentResult, AgentCapability, HandoffRequest, HandoffReason
 from ..context import AgentContext, ResearchFinding
+from ...utils.helpers import invoke_progress_callback
+
+logger = logging.getLogger(__name__)
 
 
 class ReportWriterAgent(BaseAgent):
@@ -80,62 +84,66 @@ class ReportWriterAgent(BaseAgent):
 
     async def execute(self, context: AgentContext) -> AgentResult:
         """Execute report writing."""
-        print(f"[DEBUG] ReportWriterAgent.execute() started", flush=True)
+        logger.debug("ReportWriterAgent.execute() started")
         start_time = datetime.now()
 
         try:
-            # Get all findings from context
-            print(f"[DEBUG] Getting findings from context...", flush=True)
-            findings = context.findings
-            print(f"[DEBUG] Findings count: {len(findings)}", flush=True)
+            # Get all findings — prefer shared memory (has findings from all agents)
+            findings_data = await self.shared_memory.read("findings", self.name, [])
+            if findings_data:
+                findings = [ResearchFinding.from_dict(f) for f in findings_data]
+            else:
+                findings = context.findings
+            logger.debug("Findings count: %d", len(findings))
 
             # Get synthesis results
-            print(f"[DEBUG] Getting synthesis_results from shared memory...", flush=True)
             synthesis = await self.shared_memory.read(
                 "synthesis_results",
                 self.name,
                 {}
             )
-            print(f"[DEBUG] Synthesis loaded: {list(synthesis.keys()) if synthesis else 'None'}", flush=True)
+            logger.debug("Synthesis loaded: %s", list(synthesis.keys()) if synthesis else 'None')
 
             # Get deep research results if available
-            print(f"[DEBUG] Getting deep_research_results from shared memory...", flush=True)
             deep_research = await self.shared_memory.read(
                 "deep_research_results",
                 self.name,
                 None
             )
-            print(f"[DEBUG] Deep research loaded: {deep_research is not None}", flush=True)
+            logger.debug("Deep research loaded: %s", deep_research is not None)
 
             # Get source validations
-            print(f"[DEBUG] Getting source_validations from shared memory...", flush=True)
             validations = await self.shared_memory.read(
                 "source_validations",
                 self.name,
                 {}
             )
-            print(f"[DEBUG] Validations loaded: {list(validations.keys()) if validations else 'None'}", flush=True)
+            logger.debug("Validations loaded: %s", list(validations.keys()) if validations else 'None')
 
             # Get red team analysis
-            print(f"[DEBUG] Getting red_team_analysis from shared memory...", flush=True)
             red_team_analysis = await self.shared_memory.read(
                 "red_team_analysis",
                 self.name,
                 None
             )
-            print(f"[DEBUG] Red team loaded: {red_team_analysis is not None}", flush=True)
+            logger.debug("Red team loaded: %s", red_team_analysis is not None)
 
             # Get raw search results for evidence grounding
-            print(f"[DEBUG] Getting search_results from shared memory...", flush=True)
             search_results = await self.shared_memory.read(
                 "search_results",
                 self.name,
                 []
             )
-            print(f"[DEBUG] Search results loaded: {len(search_results) if search_results else 0}", flush=True)
+            logger.debug("Search results loaded: %d groups", len(search_results) if search_results else 0)
+            if search_results:
+                for i, g in enumerate(search_results):
+                    logger.debug("  Group %d: %d results", i, g.get("result_count", 0))
+            else:
+                # Debug: check all keys in shared memory
+                all_keys = await self.shared_memory.get_keys(self.name)
+                logger.warning("No search_results found! Available keys: %s", all_keys)
 
             # Generate the report
-            print(f"[DEBUG] Calling _generate_report...", flush=True)
             report = await self._generate_report(
                 context.query,
                 findings,
@@ -145,7 +153,7 @@ class ReportWriterAgent(BaseAgent):
                 red_team_analysis,
                 search_results
             )
-            print(f"[DEBUG] _generate_report completed", flush=True)
+            logger.debug("_generate_report completed")
             
             # Handle translation if requested
             if context.metadata.get("generate_bilingual", False):
@@ -213,13 +221,10 @@ class ReportWriterAgent(BaseAgent):
         search_results: Optional[List[Dict[str, Any]]] = None
     ) -> Dict[str, Any]:
         """Generate the research report."""
-        print(f"[DEBUG] ReportWriterAgent._generate_report() started", flush=True)
-        print(f"[DEBUG]   original_query: {original_query[:50]}...", flush=True)
-        print(f"[DEBUG]   findings count: {len(findings)}", flush=True)
-        print(f"[DEBUG]   synthesis keys: {list(synthesis.keys()) if synthesis else 'None'}", flush=True)
+        logger.debug("_generate_report() started, query=%s...", original_query[:50])
 
         evidence_entries = self._extract_evidence_entries(search_results or [])
-        print(f"[DEBUG]   evidence_entries count: {len(evidence_entries)}", flush=True)
+        logger.debug("evidence_entries count: %d", len(evidence_entries))
         if not evidence_entries:
             return self._generate_insufficient_data_report(
                 original_query=original_query,
@@ -953,10 +958,7 @@ This structured approach ensures that the findings presented are well-supported,
             "agent": self.name,
             **payload,
         }
-        try:
-            progress_callback(progress_payload)
-        except Exception:
-            pass
+        invoke_progress_callback(progress_callback, progress_payload)
 
     async def _translate_report(self, report: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -1000,7 +1002,7 @@ Report to translate:
             report["markdown_bilingual"] = bilingual_md
             
         except Exception as e:
-            self.logger.error(f"Translation failed: {e}")
+            logger.error("Translation failed: %s", e)
             
         return report
 

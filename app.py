@@ -125,6 +125,7 @@ def print_menu():
 
 def print_research_settings(settings: Dict[str, Any]):
     """打印研究设置"""
+    mode_label = "简短搜索 (并行)" if settings.get('research_mode') == 'quick' else "深度研究 (串行)"
     print(f"""
 {Colors.BRIGHT_MAGENTA}{Colors.BOLD}[o] 当前设置:{Colors.RESET}
 
@@ -132,6 +133,7 @@ def print_research_settings(settings: Dict[str, Any]):
   {Icons.GEAR} 模型提供商:   {Colors.BRIGHT_CYAN}{settings.get('provider', 'alibaba')}{Colors.RESET}
   {Icons.GEAR} 模型名称:      {Colors.BRIGHT_CYAN}{settings.get('model', 'qwen3.5-plus')}{Colors.RESET}
   {Icons.GEAR} 输出格式:       {Colors.BRIGHT_CYAN}{settings.get('output_format', 'markdown')}{Colors.RESET}
+  {Icons.GEAR} 研究模式:       {Colors.BRIGHT_CYAN}{mode_label}{Colors.RESET}
 """)
 
 
@@ -279,7 +281,8 @@ class SwarmSearchApp:
             'max_iterations': 15,
             'provider': os.getenv('LLM_PROVIDER', 'alibaba'),
             'model': os.getenv('LLM_MODEL_KEY', 'qwen3.5-plus'),
-            'output_format': 'markdown'
+            'output_format': 'markdown',
+            'research_mode': 'deep'
         }
         self.history: List[Dict[str, Any]] = []
         self.last_results: Optional[Dict[str, Any]] = None
@@ -327,7 +330,8 @@ class SwarmSearchApp:
             results = await swarm.research(
                 query=query,
                 max_iterations=self.settings['max_iterations'],
-                verbose=False
+                verbose=False,
+                research_mode=self.settings.get('research_mode', 'deep')
             )
 
             if results.get('status') == 'completed':
@@ -391,6 +395,7 @@ class SwarmSearchApp:
   {Colors.BRIGHT_GREEN}1{Colors.RESET} - 修改最大迭代次数 ({self.settings['max_iterations']})
   {Colors.BRIGHT_GREEN}2{Colors.RESET} - 选择模型提供商
   {Colors.BRIGHT_GREEN}3{Colors.RESET} - 选择模型
+  {Colors.BRIGHT_GREEN}4{Colors.RESET} - 切换研究模式 ({'简短搜索' if self.settings.get('research_mode') == 'quick' else '深度研究'})
   {Colors.BRIGHT_GREEN}0{Colors.RESET} - 返回主菜单
 """)
 
@@ -444,6 +449,11 @@ class SwarmSearchApp:
                         print(f"{Colors.BRIGHT_GREEN}{Icons.CHECK} 已设置{Colors.RESET}")
                 except (ValueError, IndexError):
                     print(f"{Colors.BRIGHT_RED}无效选择{Colors.RESET}")
+                input(f"\n{Colors.DIM}按回车继续...{Colors.RESET}")
+            elif choice == '4':
+                self.settings['research_mode'] = 'quick' if self.settings.get('research_mode') != 'quick' else 'deep'
+                mode_label = '简短搜索' if self.settings['research_mode'] == 'quick' else '深度研究'
+                print(f"{Colors.BRIGHT_GREEN}{Icons.CHECK} 已切换为: {mode_label}{Colors.RESET}")
                 input(f"\n{Colors.DIM}按回车继续...{Colors.RESET}")
 
     def export_menu(self):

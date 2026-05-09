@@ -123,6 +123,7 @@ class SwarmResearch:
         visualization_output_dir: Optional[str] = None,
         enable_red_team: bool = True,
         metadata: Optional[Dict[str, Any]] = None,
+        research_mode: str = "deep",
     ) -> Dict[str, Any]:
         """
         Conduct research using the swarm of agents.
@@ -136,6 +137,7 @@ class SwarmResearch:
             visualization_output_dir: Directory to save visualization files (optional)
             enable_red_team: Whether to enable red team validation (default: True)
             metadata: Optional additional metadata to pass to agents (default: None)
+            research_mode: "quick" for parallel search or "deep" for full pipeline (default: "deep")
 
         Returns:
             Dictionary containing:
@@ -152,7 +154,8 @@ class SwarmResearch:
         await self._initialize()
 
         if verbose:
-            print(f"\n[>] Starting Swarm Research: {query[:60]}...")
+            mode_label = "Quick Search" if research_mode == "quick" else "Deep Research"
+            print(f"\n[>] Starting Swarm Research ({mode_label}): {query[:60]}...")
             print(f"   Max iterations: {max_iterations}")
             print(f"   Agents available: {len(self.swarm.agents)}")
             print(f"   Visualization: {'Enabled' if enable_visualization else 'Disabled'}")
@@ -195,7 +198,8 @@ class SwarmResearch:
                 query=query,
                 starting_agent="MasterAgent",
                 max_iterations=max_iterations,
-                metadata=exec_metadata
+                metadata=exec_metadata,
+                research_mode=research_mode
             )
 
             # Format response
@@ -501,6 +505,7 @@ def research(
     progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     enable_visualization: bool = False,
     visualization_output_dir: Optional[str] = None,
+    research_mode: str = "deep",
 ) -> Dict[str, Any]:
     """
     Synchronous wrapper for conducting swarm research.
@@ -512,6 +517,7 @@ def research(
         progress_callback: Optional callback for progress updates
         enable_visualization: Whether to enable visualization
         visualization_output_dir: Directory to save visualization files
+        research_mode: "quick" for parallel search or "deep" for full pipeline
 
     Returns:
         Dictionary containing research results
@@ -523,7 +529,8 @@ def research(
         verbose,
         progress_callback,
         enable_visualization,
-        visualization_output_dir
+        visualization_output_dir,
+        research_mode=research_mode
     ))
 
 

@@ -4,6 +4,7 @@ from typing import Dict, Any, List, Optional, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 import asyncio
+import logging
 import os
 
 from .base import (
@@ -13,6 +14,9 @@ from .base import (
 from .context import AgentContext
 from .handoff import HandoffManager
 from .shared_memory import SharedMemory
+from ..utils.helpers import invoke_progress_callback
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -96,10 +100,7 @@ class MasterAgent(BaseAgent):
             "agent": self.name,
             **payload,
         }
-        try:
-            progress_callback(progress_payload)
-        except Exception:
-            pass
+        invoke_progress_callback(progress_callback, progress_payload)
 
     def _register_capabilities(self):
         """Register Master Agent capabilities."""
@@ -128,47 +129,31 @@ class MasterAgent(BaseAgent):
         ])
 
     async def execute(self, context: AgentContext) -> AgentResult:
-        """
-        Execute the Master Agent's coordination logic.
-
-        This is the main entry point for the Master Agent.
-        It analyzes the query, creates a plan, and delegates to specialist agents.
-        """
-        print(f"[DEBUG] MasterAgent.execute() started", flush=True)
+        """Execute the Master Agent's coordination logic."""
+        logger.debug("MasterAgent.execute() started")
         start_time = datetime.now()
         self.current_phase = "analyzing"
 
         try:
             # Store the query in shared memory
-            print(f"[DEBUG] MasterAgent: Storing original query in shared memory...", flush=True)
-            await self.shared_memory.write(
-                "original_query",
-                context.query,
-                self.name
-            )
+            await self.shared_memory.write("original_query", context.query, self.name)
 
             # Create research plan
-            print(f"[DEBUG] MasterAgent: Creating research plan...", flush=True)
             self.current_phase = "planning"
             await self._create_research_plan(context)
-            print(f"[DEBUG] MasterAgent: Research plan created with {len(self.research_plan)} phases", flush=True)
+            logger.debug("Research plan created with %d phases", len(self.research_plan))
 
-            # Execute the plan by delegating to specialist agents
-            print(f"[DEBUG] MasterAgent: Executing research plan...", flush=True)
+            # Execute the plan
             self.current_phase = "executing"
             execution_result = await self._execute_research_plan(context)
-            print(f"[DEBUG] MasterAgent: Research plan executed", flush=True)
 
             # Integrate results
-            print(f"[DEBUG] MasterAgent: Integrating results...", flush=True)
             self.current_phase = "integrating"
             final_output = await self._integrate_results(context, execution_result)
-            print(f"[DEBUG] MasterAgent: Results integrated", flush=True)
 
             duration = (datetime.now() - start_time).total_seconds()
-
             self.current_phase = "completed"
-            print(f"[DEBUG] MasterAgent.execute() completed in {duration:.1f}s", flush=True)
+            logger.debug("MasterAgent.execute() completed in %.1fs", duration)
 
             return AgentResult(
                 success=True,
@@ -185,115 +170,159 @@ class MasterAgent(BaseAgent):
 
         except Exception as e:
             duration = (datetime.now() - start_time).total_seconds()
-
             return AgentResult(
                 success=False,
                 output=None,
-                context_updates={
-                    "error": str(e),
-                    "phase": self.current_phase
-                },
+                context_updates={"error": str(e), "phase": self.current_phase},
                 message=f"Master Agent failed in {self.current_phase} phase: {str(e)}",
                 execution_time=duration,
                 confidence=0.0
             )
 
     async def _create_research_plan(self, context: AgentContext):
-        """Create a research plan based on the query."""
-        # For now, use a predefined workflow
-        # In a more advanced implementation, this would use an LLM to generate a plan
+        """Create a research plan based on the mode."""
+        mode = context.metadata.get("research_mode", "deep")
 
-        self.research_plan = [
-            {
-                "phase": 1,
-                "name": "query_analysis",
-                "agent": "QueryAnalystAgent",
-                "description": "Analyze the research query",
-                "dependencies": []
-            },
-            {
-                "phase": 2,
-                "name": "initial_search",
-                "agent": "SearchExecutorAgent",
-                "description": "Execute initial search",
-                "dependencies": ["query_analysis"]
-            },
-            {
-                "phase": 3,
-                "name": "source_validation",
-                "agent": "SourceValidatorAgent",
-                "description": "Validate sources",
-                "dependencies": ["initial_search"]
-            },
-            {
-                "phase": 4,
-                "name": "synthesis",
-                "agent": "InformationSynthesizerAgent",
-                "description": "Synthesize findings",
-                "dependencies": ["source_validation"]
-            },
-            {
-                "phase": 5,
-                "name": "red_team_validation",
-                "agent": "RedTeamAgent",
-                "description": "Red team validation of synthesized findings",
-                "dependencies": ["synthesis"],
-                "conditional": True,
-                "config": {
-                    "max_debate_rounds": 2,
-                    "confidence_threshold": 0.7
+        if mode == "quick":
+            # Quick mode: 4 phases, search first then validate+synthesize in parallel
+            self.research_plan = [
+                {
+                    "phase": 1,
+                    "name": "query_analysis",
+                    "agent": "QueryAnalystAgent",
+                    "description": "Analyze the research query",
+                    "dependencies": []
+                },
+                {
+                    "phase": 2,
+                    "name": "search_execution",
+                    "agent": "SearchExecutorAgent",
+                    "description": "Execute search across multiple sources",
+                    "dependencies": ["query_analysis"]
+                },
+                {
+                    "phase": 3,
+                    "name": "parallel_validation_synthesis",
+                    "agents": [
+                        "SourceValidatorAgent",
+                        "InformationSynthesizerAgent",
+                    ],
+                    "description": "Validate sources and synthesize findings in parallel",
+                    "dependencies": ["search_execution"],
+                    "parallel": True
+                },
+                {
+                    "phase": 4,
+                    "name": "report_writing",
+                    "agent": "ReportWriterAgent",
+                    "description": "Generate final report",
+                    "dependencies": ["parallel_validation_synthesis"]
+                },
+            ]
+        else:
+            # Deep mode: 7 phases, sequential
+            self.research_plan = [
+                {
+                    "phase": 1,
+                    "name": "query_analysis",
+                    "agent": "QueryAnalystAgent",
+                    "description": "Analyze the research query",
+                    "dependencies": []
+                },
+                {
+                    "phase": 2,
+                    "name": "initial_search",
+                    "agent": "SearchExecutorAgent",
+                    "description": "Execute initial search",
+                    "dependencies": ["query_analysis"]
+                },
+                {
+                    "phase": 3,
+                    "name": "source_validation",
+                    "agent": "SourceValidatorAgent",
+                    "description": "Validate sources",
+                    "dependencies": ["initial_search"]
+                },
+                {
+                    "phase": 4,
+                    "name": "synthesis",
+                    "agent": "InformationSynthesizerAgent",
+                    "description": "Synthesize findings",
+                    "dependencies": ["source_validation"]
+                },
+                {
+                    "phase": 5,
+                    "name": "red_team_validation",
+                    "agent": "RedTeamAgent",
+                    "description": "Red team validation of synthesized findings",
+                    "dependencies": ["synthesis"],
+                    "conditional": True,
+                    "config": {"max_debate_rounds": 2, "confidence_threshold": 0.7}
+                },
+                {
+                    "phase": 6,
+                    "name": "deep_research",
+                    "agent": "DeepResearcherAgent",
+                    "description": "Deep research if needed",
+                    "dependencies": ["red_team_validation"],
+                    "conditional": True
+                },
+                {
+                    "phase": 7,
+                    "name": "report_writing",
+                    "agent": "ReportWriterAgent",
+                    "description": "Generate final report",
+                    "dependencies": ["deep_research"]
                 }
-            },
-            {
-                "phase": 6,
-                "name": "deep_research",
-                "agent": "DeepResearcherAgent",
-                "description": "Deep research if needed",
-                "dependencies": ["red_team_validation"],
-                "conditional": True
-            },
-            {
-                "phase": 7,
-                "name": "report_writing",
-                "agent": "ReportWriterAgent",
-                "description": "Generate final report",
-                "dependencies": ["deep_research"]
-            }
-        ]
+            ]
 
         # Store plan in shared memory
-        await self.shared_memory.write(
-            "research_plan",
-            self.research_plan,
-            self.name
-        )
+        await self.shared_memory.write("research_plan", self.research_plan, self.name)
 
-    async def _execute_research_plan(
-        self,
-        context: AgentContext
-    ) -> Dict[str, Any]:
+    async def _execute_research_plan(self, context: AgentContext) -> Dict[str, Any]:
         """Execute the research plan by delegating to specialist agents."""
-        print(f"[DEBUG] MasterAgent._execute_research_plan() started", flush=True)
+        logger.debug("Executing research plan with %d phases", len(self.research_plan))
         completed_tasks = []
         failed_tasks = []
 
-        # Get configuration from metadata
         enable_red_team = context.metadata.get("enable_red_team", True)
-        print(f"[DEBUG] Enable red team: {enable_red_team}", flush=True)
-        print(f"[DEBUG] Research plan has {len(self.research_plan)} phases", flush=True)
 
-        for task_idx, task_def in enumerate(self.research_plan):
-            print(f"\n[DEBUG] === Processing task {task_idx + 1}/{len(self.research_plan)} ===", flush=True)
-            print(f"[DEBUG] Task: {task_def['name']} -> {task_def['agent']}", flush=True)
+        for task_def in self.research_plan:
+            logger.debug("Phase %d: %s", task_def["phase"], task_def["name"])
 
             # Check if task should be skipped
             if task_def.get("conditional", False):
-                # Skip red team if disabled
                 if task_def.get("name") == "red_team_validation" and not enable_red_team:
-                    print(f"[DEBUG] Skipping red team validation (disabled)", flush=True)
+                    logger.debug("Skipping red team validation (disabled)")
                     continue
 
-            # Create task assignment
+            # Parallel task group
+            if task_def.get("parallel", False):
+                self._emit_progress(
+                    context, "task_started",
+                    task_id=f"task_{task_def['phase']}_parallel",
+                    task_name=task_def["name"],
+                    target_agent="multiple",
+                    phase=task_def["phase"],
+                )
+                try:
+                    result = await self._delegate_parallel(
+                        context, task_def["agents"], task_def
+                    )
+                    completed_tasks.append(f"task_{task_def['phase']}_parallel")
+                    self._emit_progress(
+                        context, "task_completed",
+                        task_id=f"task_{task_def['phase']}_parallel",
+                        task_name=task_def["name"],
+                        completed=result.get("completed_tasks", []),
+                        failed=result.get("failed_tasks", []),
+                    )
+                except Exception as e:
+                    logger.error("Parallel delegation failed: %s", e)
+                    failed_tasks.append(f"task_{task_def['phase']}_parallel")
+                continue
+
+            # Sequential task
             task_id = f"task_{task_def['phase']}_{task_def['name']}"
             assignment = TaskAssignment(
                 task_id=task_id,
@@ -302,58 +331,130 @@ class MasterAgent(BaseAgent):
                 agent_name=task_def['agent'],
                 parameters={"phase": task_def['phase']}
             )
-
             self.task_assignments[task_id] = assignment
-            print(f"[DEBUG] Emitting task_started event...", flush=True)
+
             self._emit_progress(
-                context,
-                "task_started",
+                context, "task_started",
                 task_id=task_id,
                 task_name=task_def["name"],
                 target_agent=task_def["agent"],
                 phase=task_def["phase"],
             )
 
-            # Delegate to specialist agent via handoff
             try:
-                print(f"[DEBUG] Calling _delegate_to_specialist({task_def['agent']})...", flush=True)
-                await self._delegate_to_specialist(
-                    context,
-                    assignment,
-                    task_def['agent']
-                )
-                print(f"[DEBUG] _delegate_to_specialist completed successfully", flush=True)
+                await self._delegate_to_specialist(context, assignment, task_def['agent'])
                 assignment.status = "completed"
                 completed_tasks.append(task_id)
                 self._emit_progress(
-                    context,
-                    "task_completed",
+                    context, "task_completed",
                     task_id=task_id,
                     task_name=task_def["name"],
                     target_agent=task_def["agent"],
                 )
             except Exception as e:
-                print(f"[DEBUG] _delegate_to_specialist failed: {e}", flush=True)
-                import traceback
-                traceback.print_exc()
+                logger.error("Task %s failed: %s", task_def["name"], e)
                 assignment.status = "failed"
                 assignment.error = str(e)
                 failed_tasks.append(task_id)
                 self._emit_progress(
-                    context,
-                    "task_failed",
+                    context, "task_failed",
                     task_id=task_id,
                     task_name=task_def["name"],
                     target_agent=task_def["agent"],
                     error=str(e),
                 )
-                # Continue with next task even if one fails
 
         return {
             "completed_tasks": completed_tasks,
             "failed_tasks": failed_tasks,
-            "total_tasks": len(self.task_assignments),
-            "confidence": len(completed_tasks) / len(self.task_assignments) if self.task_assignments else 0.0
+            "total_tasks": len(self.task_assignments) + (1 if any(t.get("parallel") for t in self.research_plan) else 0),
+            "confidence": len(completed_tasks) / max(len(completed_tasks) + len(failed_tasks), 1)
+        }
+
+    async def _delegate_parallel(
+        self,
+        context: AgentContext,
+        agent_names: List[str],
+        task_def: Dict[str, Any],
+        max_concurrency: int = 5
+    ) -> Dict[str, Any]:
+        """Delegate to multiple specialist agents in parallel."""
+        semaphore = asyncio.Semaphore(max_concurrency)
+        specialist_timeout = float(os.getenv("SPECIALIST_TIMEOUT", "120"))
+
+        async def _run_one(agent_name: str):
+            async with semaphore:
+                # Clone context for each parallel agent
+                cloned_context = context.clone_for(
+                    agent_name,
+                    metadata_overrides={
+                        "task_assignment": {
+                            "task_id": f"task_{task_def['phase']}_{agent_name}",
+                            "task_type": task_def["name"],
+                            "description": task_def["description"],
+                        },
+                        "research_plan_phase": task_def["phase"],
+                    }
+                )
+
+                target_agent = self.handoff_manager.get_agent(agent_name)
+                if target_agent is None:
+                    return agent_name, AgentResult(
+                        success=False, output=None, context_updates={},
+                        message=f"Agent {agent_name} not found"
+                    )
+
+                self._emit_progress(
+                    context, "specialist_started",
+                    task_id=f"task_{task_def['phase']}_{agent_name}",
+                    specialist=agent_name,
+                )
+
+                try:
+                    result = await asyncio.wait_for(
+                        target_agent.execute(cloned_context),
+                        timeout=specialist_timeout,
+                    )
+                    self._emit_progress(
+                        context, "specialist_completed" if result.success else "specialist_failed",
+                        task_id=f"task_{task_def['phase']}_{agent_name}",
+                        specialist=agent_name,
+                        message=result.message,
+                    )
+                    return agent_name, result
+                except asyncio.TimeoutError:
+                    logger.warning("Agent %s timed out after %.0fs", agent_name, specialist_timeout)
+                    self._emit_progress(
+                        context, "specialist_timeout",
+                        task_id=f"task_{task_def['phase']}_{agent_name}",
+                        specialist=agent_name,
+                    )
+                    return agent_name, AgentResult(
+                        success=False, output=None, context_updates={},
+                        message=f"{agent_name} timed out"
+                    )
+
+        results = await asyncio.gather(
+            *[_run_one(name) for name in agent_names],
+            return_exceptions=True
+        )
+
+        completed = []
+        failed = []
+        for item in results:
+            if isinstance(item, Exception):
+                failed.append(str(item))
+            else:
+                name, result = item
+                if result.success:
+                    completed.append(name)
+                else:
+                    failed.append(f"{name}: {result.message}")
+
+        return {
+            "completed_tasks": completed,
+            "failed_tasks": failed,
+            "confidence": len(completed) / len(agent_names) if agent_names else 0.0
         }
 
     async def _delegate_to_specialist(
@@ -362,10 +463,7 @@ class MasterAgent(BaseAgent):
         assignment: TaskAssignment,
         target_agent_name: str
     ):
-        """Delegate a task to a specialist agent via handoff."""
-        print(f"[DEBUG] _delegate_to_specialist({target_agent_name})", flush=True)
-        # Prepare deliverables for handoff
-        print(f"[DEBUG] Preparing deliverables...", flush=True)
+        """Delegate a task to a specialist agent."""
         deliverables = {
             "task_assignment": {
                 "task_id": assignment.task_id,
@@ -378,7 +476,6 @@ class MasterAgent(BaseAgent):
         }
 
         # Create handoff request
-        print(f"[DEBUG] Creating handoff request...", flush=True)
         handoff_request = HandoffRequest(
             from_agent=self.name,
             to_agent=target_agent_name,
@@ -390,70 +487,56 @@ class MasterAgent(BaseAgent):
             priority=assignment.priority
         )
 
-        # Execute handoff
-        print(f"[DEBUG] Requesting handoff...", flush=True)
         result = await self.handoff_manager.request_handoff(handoff_request)
-
         if not result.success:
-            print(f"[DEBUG] Handoff failed: {result.message}", flush=True)
             raise Exception(f"Handoff failed: {result.message}")
-        print(f"[DEBUG] Handoff succeeded", flush=True)
 
-        # Execute specialist after a successful handoff.
-        print(f"[DEBUG] Getting target agent: {target_agent_name}", flush=True)
         target_agent = self.handoff_manager.get_agent(target_agent_name)
         if target_agent is None:
             raise Exception(f"Target agent not available: {target_agent_name}")
-        print(f"[DEBUG] Target agent found: {target_agent.name}", flush=True)
 
-        original_agent_name = context.agent_name
-        original_task_meta = context.metadata.get("task_assignment")
-        original_phase_meta = context.metadata.get("research_plan_phase")
+        # Use cloned context instead of mutating the original
+        cloned_context = context.clone_for(
+            target_agent_name,
+            metadata_overrides={
+                "task_assignment": deliverables["task_assignment"],
+                "research_plan_phase": deliverables["research_plan_phase"],
+            }
+        )
+
+        assignment.started_at = datetime.now().isoformat()
+        self._emit_progress(
+            context, "specialist_started",
+            task_id=assignment.task_id,
+            specialist=target_agent_name,
+        )
 
         try:
-            context.agent_name = target_agent_name
-            context.metadata["task_assignment"] = deliverables["task_assignment"]
-            context.metadata["research_plan_phase"] = deliverables["research_plan_phase"]
-
-            assignment.started_at = datetime.now().isoformat()
-            self._emit_progress(
-                context,
-                "specialist_started",
-                task_id=assignment.task_id,
-                specialist=target_agent_name,
-            )
-            print(f"[DEBUG] Calling {target_agent_name}.execute()...", flush=True)
-            # Give ReportWriterAgent more time
             if target_agent_name == "ReportWriterAgent":
-                specialist_timeout = float(os.getenv("SPECIALIST_TIMEOUT", "300"))  # 5 minutes
+                specialist_timeout = float(os.getenv("REPORT_WRITER_TIMEOUT", "600"))
             else:
-                specialist_timeout = float(os.getenv("SPECIALIST_TIMEOUT", "120"))  # 2 minutes
-            print(f"[DEBUG] Specialist timeout: {specialist_timeout}s", flush=True)
+                specialist_timeout = float(os.getenv("SPECIALIST_TIMEOUT", "120"))
+
             specialist_result = await asyncio.wait_for(
-                target_agent.execute(context),
+                target_agent.execute(cloned_context),
                 timeout=specialist_timeout,
             )
-            print(f"[DEBUG] Specialist execute() returned", flush=True)
 
             if not specialist_result.success:
                 assignment.status = "failed"
                 assignment.error = specialist_result.message
                 self._emit_progress(
-                    context,
-                    "specialist_failed",
+                    context, "specialist_failed",
                     task_id=assignment.task_id,
                     specialist=target_agent_name,
                     error=specialist_result.message,
                 )
-                raise Exception(
-                    f"{target_agent_name} execution failed: {specialist_result.message}"
-                )
+                raise Exception(f"{target_agent_name} execution failed: {specialist_result.message}")
 
             assignment.result = specialist_result.output
             assignment.completed_at = datetime.now().isoformat()
             self._emit_progress(
-                context,
-                "specialist_completed",
+                context, "specialist_completed",
                 task_id=assignment.task_id,
                 specialist=target_agent_name,
                 message=specialist_result.message,
@@ -462,22 +545,11 @@ class MasterAgent(BaseAgent):
             assignment.status = "failed"
             assignment.error = f"{target_agent_name} timed out"
             self._emit_progress(
-                context,
-                "specialist_timeout",
+                context, "specialist_timeout",
                 task_id=assignment.task_id,
                 specialist=target_agent_name,
             )
             raise Exception(f"{target_agent_name} execution timed out")
-        finally:
-            context.agent_name = original_agent_name
-            if original_task_meta is None:
-                context.metadata.pop("task_assignment", None)
-            else:
-                context.metadata["task_assignment"] = original_task_meta
-            if original_phase_meta is None:
-                context.metadata.pop("research_plan_phase", None)
-            else:
-                context.metadata["research_plan_phase"] = original_phase_meta
 
         # Record handoff in context
         await context.record_handoff({
@@ -494,13 +566,11 @@ class MasterAgent(BaseAgent):
         execution_result: Dict[str, Any]
     ) -> Dict[str, Any]:
         """Integrate results from all specialist agents."""
-        # Get all findings from shared memory
         findings = await context.shared_memory.get_all(
             context.agent_name,
             tag="finding"
         )
 
-        # Get final report if available
         final_report = await context.shared_memory.read(
             "final_report",
             context.agent_name,

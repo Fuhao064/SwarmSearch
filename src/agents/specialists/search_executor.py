@@ -3,12 +3,16 @@
 from typing import Dict, Any, List, Optional
 import asyncio
 import os
+import logging
 from datetime import datetime
 
 from ..base import BaseAgent, AgentResult, AgentCapability, HandoffRequest, HandoffReason
 from ..context import AgentContext, ResearchFinding
 from ...tools.search import SearchManager, SearchResult
 from ...tools.crawler import CrawlerTool
+from ...utils.helpers import invoke_progress_callback
+
+logger = logging.getLogger(__name__)
 
 
 class SearchExecutorAgent(BaseAgent):
@@ -102,33 +106,38 @@ class SearchExecutorAgent(BaseAgent):
                     "priority": 1
                 }]
 
-            # Execute searches sequentially.
-            # ddgs may deadlock under concurrent initialization on some environments (notably Windows),
-            # so we avoid parallel execution here for stability.
+            # Execute searches in parallel with concurrency limit.
             search_results: List[Any] = []
-            completed_count = 0
-            for idx, sq in enumerate(sub_queries, start=1):
-                query_text = sq.get("query", context.query)
-                self._emit_progress(
-                    context,
-                    "search_subquery_started",
-                    index=idx,
-                    total=len(sub_queries),
-                    query=query_text[:120],
-                )
-                result = await self._execute_single_search(
-                    query_text,
-                    sq.get("priority", 1)
-                )
-                search_results.append(result)
-                completed_count += 1
-                self._emit_progress(
-                    context,
-                    "search_progress",
-                    pending=max(0, len(sub_queries) - completed_count),
-                    completed=completed_count,
-                    total=len(sub_queries),
-                )
+            semaphore = asyncio.Semaphore(3)
+
+            async def _search_one(idx: int, sq: Dict[str, Any]):
+                async with semaphore:
+                    query_text = sq.get("query", context.query)
+                    self._emit_progress(
+                        context,
+                        "search_subquery_started",
+                        index=idx,
+                        total=len(sub_queries),
+                        query=query_text[:120],
+                    )
+                    result = await self._execute_single_search(
+                        query_text,
+                        sq.get("priority", 1)
+                    )
+                    self._emit_progress(
+                        context,
+                        "search_subquery_completed",
+                        index=idx,
+                        total=len(sub_queries),
+                        query=query_text[:120],
+                        result_count=len(result) if isinstance(result, list) else 0,
+                    )
+                    return result
+
+            search_results = await asyncio.gather(
+                *[_search_one(idx, sq) for idx, sq in enumerate(sub_queries, start=1)],
+                return_exceptions=True
+            )
 
             # Process results with optional crawling
             all_results = []
@@ -223,10 +232,7 @@ class SearchExecutorAgent(BaseAgent):
             "agent": self.name,
             **payload,
         }
-        try:
-            progress_callback(progress_payload)
-        except Exception:
-            pass
+        invoke_progress_callback(progress_callback, progress_payload)
 
     async def _get_sub_queries(self, context: AgentContext) -> List[Dict[str, Any]]:
         """Get sub-queries from shared memory or create default."""
@@ -254,11 +260,10 @@ class SearchExecutorAgent(BaseAgent):
     ) -> List[SearchResult]:
         """Execute a single search."""
         try:
-            # Determine number of results based on priority
             num_results = 5 if priority <= 2 else 3
 
-            # Execute search with timeout to prevent hanging in external providers.
-            timeout_seconds = float(os.getenv("SEARCH_TIMEOUT", "6"))
+            # Use a generous safety timeout; the tool handles its own timeout.
+            timeout_seconds = float(os.getenv("SEARCH_AGENT_TIMEOUT", "60"))
             preferred_tool = os.getenv("SEARCH_PREFERRED_TOOL", "baidu").strip().lower()
             results = await asyncio.wait_for(
                 self.search_manager.search(
@@ -272,11 +277,10 @@ class SearchExecutorAgent(BaseAgent):
             return results
 
         except asyncio.TimeoutError:
-            print(f"Search timeout for query '{query}'")
+            logger.warning("Search timeout for query '%s' (%.0fs)", query, timeout_seconds)
             return []
         except Exception as e:
-            # Log error and return empty list
-            print(f"Search error for query '{query}': {e}")
+            logger.error("Search error for query '%s': %s", query, e)
             return []
 
     def _search_result_to_dict(self, result: SearchResult) -> Dict[str, Any]:
@@ -321,7 +325,7 @@ class SearchExecutorAgent(BaseAgent):
             "relevance_score": result.relevance_score,
             "crawled": result.crawled,
             "crawl_success": result.crawl_success,
-            "crawl_fallback": result.crawl_fallback,
+            "crawl_method": result.crawl_method,
             "crawl_error": result.crawl_error,
             "crawl_metadata": result.crawl_metadata
         }
@@ -387,7 +391,7 @@ class SearchExecutorAgent(BaseAgent):
             if crawl_result:
                 result.crawled = True
                 result.crawl_success = crawl_result.success
-                result.crawl_fallback = crawl_result.success
+                result.crawl_method = crawl_result.metadata.get("source", "crawl4ai") if crawl_result.success else None
                 result.crawl_error = crawl_result.error
                 result.crawl_metadata = crawl_result.metadata
 

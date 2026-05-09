@@ -1,6 +1,7 @@
 """Utility helpers for SwarmSearch."""
 
 import asyncio
+import inspect
 from typing import Any, Callable, List, TypeVar
 from functools import wraps
 import time
@@ -84,17 +85,17 @@ def format_duration(seconds: float) -> str:
 
 
 async def gather_with_concurrency(
-    tasks: List[asyncio.Task],
+    coros: List[Any],
     max_concurrency: int = 5
 ) -> List[Any]:
-    """Gather tasks with limited concurrency."""
+    """Gather coroutines (or awaitables) with limited concurrency."""
     semaphore = asyncio.Semaphore(max_concurrency)
 
-    async def sem_task(task):
+    async def sem_task(coro):
         async with semaphore:
-            return await task
+            return await coro
 
-    return await asyncio.gather(*[sem_task(t) for t in tasks])
+    return await asyncio.gather(*[sem_task(c) for c in coros])
 
 
 def merge_dicts(base: dict, override: dict) -> dict:
@@ -128,3 +129,25 @@ class Timer:
         if self.elapsed is None:
             return f"{self.name}: in progress..."
         return f"{self.name}: {format_duration(self.elapsed)}"
+
+
+def invoke_progress_callback(
+    progress_callback: Callable[[dict], Any],
+    progress_payload: dict,
+) -> None:
+    """
+    Invoke progress callback safely for both sync and async callbacks.
+    """
+    if not callable(progress_callback):
+        return
+
+    try:
+        maybe_awaitable = progress_callback(progress_payload)
+        if inspect.isawaitable(maybe_awaitable):
+            try:
+                asyncio.get_running_loop().create_task(maybe_awaitable)
+            except RuntimeError:
+                # Fallback when no running event loop is available.
+                asyncio.run(maybe_awaitable)
+    except Exception:
+        pass

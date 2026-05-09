@@ -63,6 +63,43 @@ class ExecutionTracer:
             "thought": self._handle_thought,
         }
 
+    def _normalize_event(self, event: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Normalize incoming progress events to tracer schema.
+
+        Accepts both:
+        - {"type": "...", "timestamp": "...", "data": {...}}
+        - {"event": "...", "timestamp": "...", ...flat payload...}
+        """
+        event_type = event.get("type") or event.get("event") or "unknown"
+        timestamp = event.get("timestamp") or datetime.now().isoformat()
+
+        if isinstance(event.get("data"), dict):
+            data = dict(event.get("data") or {})
+        else:
+            data = {
+                k: v for k, v in event.items()
+                if k not in {"type", "event", "timestamp"}
+            }
+
+        # Compat mapping for current progress payloads.
+        if "agent" in data and "agent_name" not in data:
+            data["agent_name"] = data["agent"]
+        if "specialist" in data and "agent_name" not in data:
+            data["agent_name"] = data["specialist"]
+        if "query" in data and "subquery" not in data and event_type.startswith("search_subquery"):
+            data["subquery"] = data["query"]
+        if "result_count" in data and "results_count" not in data:
+            data["results_count"] = data["result_count"]
+        if "gap_topic" in data and "gap" not in data:
+            data["gap"] = data["gap_topic"]
+
+        return {
+            "type": event_type,
+            "timestamp": timestamp,
+            "data": data,
+        }
+
     async def handle_event(self, event: Dict[str, Any]) -> None:
         """
         主事件处理入口 - 从 progress_callback 接收事件
@@ -74,17 +111,18 @@ class ExecutionTracer:
                 "data": {...}
             }
         """
-        event_type = event.get("type", "unknown")
+        normalized_event = self._normalize_event(event)
+        event_type = normalized_event.get("type", "unknown")
 
         async with self._lock:
             handler = self._event_handlers.get(event_type)
             if handler:
                 try:
-                    await handler(event)
+                    await handler(normalized_event)
                 except Exception as e:
                     logger.warning(f"Error handling event {event_type}: {e}")
             else:
-                await self._handle_unknown_event(event)
+                await self._handle_unknown_event(normalized_event)
 
     async def _handle_session_started(self, event: Dict[str, Any]) -> None:
         """处理会话开始事件"""

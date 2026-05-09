@@ -116,6 +116,24 @@ class AgentContext:
         # Load handoff history
         self._handoff_history: List[Dict[str, Any]] = []
 
+    def clone_for(self, agent_name: str, metadata_overrides: Optional[Dict[str, Any]] = None) -> "AgentContext":
+        """Create a shallow clone for a specific agent.
+
+        The clone shares the same SharedMemory instance (agents communicate
+        through shared memory) but has its own agent_name, metadata,
+        findings list, and handoff_history list.
+        """
+        cloned = AgentContext(
+            query=self.query,
+            shared_memory=self.shared_memory,  # shared intentionally
+            agent_name=agent_name,
+            metadata={**self.metadata, **(metadata_overrides or {})}
+        )
+        cloned._findings = list(self._findings)
+        cloned._handoff_history = list(self._handoff_history)
+        cloned.agent_start_time = datetime.now()
+        return cloned
+
     async def load_async(self):
         """Asynchronously load state from shared memory."""
         # Load findings
@@ -141,7 +159,19 @@ class AgentContext:
         """Add a research finding."""
         finding.contributed_by = self.agent_name
         finding.timestamp = datetime.now().isoformat()
-        self._findings.append(finding)
+
+        # Read existing findings from shared memory first to avoid overwriting
+        # findings written by other agents (important for parallel execution)
+        existing = await self.shared_memory.read("findings", self.agent_name, [])
+        if existing:
+            existing_findings = [ResearchFinding.from_dict(f) for f in existing]
+            # Merge: keep existing + add new (avoid duplicates by timestamp+topic)
+            seen = {(f.topic, f.contributed_by) for f in existing_findings}
+            self._findings = existing_findings
+            if (finding.topic, finding.contributed_by) not in seen:
+                self._findings.append(finding)
+        else:
+            self._findings.append(finding)
 
         # Persist to shared memory
         findings_data = [f.to_dict() for f in self._findings]

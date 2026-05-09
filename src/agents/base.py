@@ -6,6 +6,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 import asyncio
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 class HandoffReason(Enum):
@@ -208,20 +211,12 @@ class BaseAgent(ABC):
 
     async def _call_llm(self, prompt: str, system_prompt: Optional[str] = None) -> str:
         """
-        Helper to call the configured LLM.
-        
-        Args:
-            prompt: The user prompt
-            system_prompt: Optional system prompt (defaults to agent instructions)
-            
-        Returns:
-            LLM response text
+        Helper to call the configured LLM with 429 retry.
         """
         from langchain_openai import ChatOpenAI
         from langchain_core.messages import HumanMessage, SystemMessage
         import os
 
-        # Get config from env if not in self.llm_config
         provider = self.llm_config.get("provider") or os.getenv("LLM_PROVIDER", "openai")
         model = self.llm_config.get("model") or os.getenv("LLM_MODEL", "gpt-4o")
         api_key = self.llm_config.get("api_key") or os.getenv("OPENAI_API_KEY")
@@ -232,7 +227,8 @@ class BaseAgent(ABC):
             openai_api_key=api_key,
             openai_api_base=base_url,
             temperature=0.3,
-            timeout=60
+            timeout=180,
+            max_retries=0  # we handle retries ourselves
         )
 
         messages = [
@@ -240,5 +236,17 @@ class BaseAgent(ABC):
             HumanMessage(content=prompt)
         ]
 
-        response = await llm.ainvoke(messages)
-        return response.content
+        max_attempts = 5
+        for attempt in range(max_attempts):
+            try:
+                response = await llm.ainvoke(messages)
+                return response.content
+            except Exception as e:
+                err_str = str(e)
+                is_429 = "429" in err_str or "too_many_requests" in err_str.lower() or "rate_limit" in err_str.lower()
+                if is_429 and attempt < max_attempts - 1:
+                    delay = min(2 ** attempt * 2, 30)  # 2, 4, 8, 16, 30s
+                    logger.warning("LLM 429 rate limited, retrying in %ds (attempt %d/%d)", delay, attempt + 1, max_attempts)
+                    await asyncio.sleep(delay)
+                    continue
+                raise

@@ -134,6 +134,7 @@ async def execute_research(
     verbose: bool,
     progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     generate_bilingual: bool = False,
+    research_mode: str = "deep",
 ) -> Tuple[Dict[str, Any], List[str]]:
     # Apply keys to environment
     apply_keys_to_env(keys=keys, provider=provider, model_key=model_key, overwrite=True)
@@ -146,11 +147,10 @@ async def execute_research(
         progress_callback=progress_callback,
         enable_visualization=True,
         visualization_output_dir="reports",
-        # Metadata for ReportWriterAgent
         metadata={
-            "generate_bilingual": generate_bilingual,
-            "progress_callback": progress_callback
-        }
+            "generate_bilingual": generate_bilingual
+        },
+        research_mode=research_mode
     )
     return results, []
 
@@ -173,13 +173,15 @@ class SwarmSearchTUI:
         self.specialist_timeout = float(os.getenv("SPECIALIST_TIMEOUT", "45"))
         self.last_results: Optional[Dict[str, Any]] = None
         self.bilingual_report = False
+        self.research_mode = "deep"  # "quick" or "deep"
         self.i18n = I18N(lang)
 
     def _render_header(self) -> None:
         from rich.panel import Panel
+        mode_label = "Quick" if self.research_mode == "quick" else "Deep"
         subtitle = (
             f"provider={self.provider} | model={self.model} | iterations={self.max_iterations} | "
-            f"search_timeout={self.search_timeout:.1f}s"
+            f"mode={mode_label} | search_timeout={self.search_timeout:.1f}s"
         )
         self.console.print(
             Panel(
@@ -214,6 +216,8 @@ class SwarmSearchTUI:
             self.console.print(f"3) {self.i18n.get('bilingual_report')}: {'ON' if self.bilingual_report else 'OFF'}")
             self.console.print(f"4) {self.i18n.get('verbose')}: {'ON' if self.verbose else 'OFF'}")
             self.console.print(f"5) {self.i18n.get('timeout_search')}: {self.search_timeout}s")
+            mode_label = "Quick Search" if self.research_mode == "quick" else "Deep Research"
+            self.console.print(f"6) Research mode: {mode_label}")
             self.console.print("0) Back")
             choice = Prompt.ask(self.i18n.get("choice"), default="0")
 
@@ -223,6 +227,7 @@ class SwarmSearchTUI:
             elif choice == "3": self.bilingual_report = not self.bilingual_report
             elif choice == "4": self.verbose = not self.verbose
             elif choice == "5": self.search_timeout = float(Prompt.ask(self.i18n.get("timeout_search"), default=str(self.search_timeout)))
+            elif choice == "6": self.research_mode = "quick" if self.research_mode == "deep" else "deep"
 
     def _export_last_report(self) -> None:
         from rich.prompt import Confirm
@@ -284,7 +289,8 @@ class SwarmSearchTUI:
                         query=query, keys=self.keys, provider=self.provider,
                         model_key=self.model, max_iterations=self.max_iterations,
                         verbose=self.verbose, progress_callback=progress_callback,
-                        generate_bilingual=self.bilingual_report
+                        generate_bilingual=self.bilingual_report,
+                        research_mode=self.research_mode
                     )
                 )
             except Exception as exc: holder["error"] = str(exc)
@@ -346,6 +352,16 @@ class SwarmSearchTUI:
             input("\nPress Enter...")
 
 def main():
+    # Configure logging before anything else
+    import logging
+    log_level = os.getenv("LOG_LEVEL", "INFO").upper()
+    logging.basicConfig(
+        level=getattr(logging, log_level, logging.INFO),
+        format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
+        datefmt="%H:%M:%S",
+        stream=sys.stderr,
+    )
+
     bootstrap_env()
     keys = shared_load_keys_json()
     parser = argparse.ArgumentParser()
@@ -354,6 +370,8 @@ def main():
     parser.add_argument("--provider", help="Provider")
     parser.add_argument("--model", help="Model")
     parser.add_argument("--max-iterations", type=int, default=15, help="Max iterations")
+    parser.add_argument("--mode", default="deep", choices=["quick", "deep"],
+                        help="Research mode: quick (parallel) or deep (full pipeline)")
     parser.add_argument("--list", action="store_true", help="List providers and models")
     args = parser.parse_args()
 
@@ -378,13 +396,14 @@ def main():
     
     results, warnings = asyncio.run(
         execute_research(
-            query=query_text, 
-            keys=keys, 
+            query=query_text,
+            keys=keys,
             provider=provider,
-            model_key=model, 
+            model_key=model,
             max_iterations=args.max_iterations,
             verbose=True,
-            generate_bilingual=True  # Default to bilingual for testing
+            generate_bilingual=True,
+            research_mode=args.mode
         )
     )
     

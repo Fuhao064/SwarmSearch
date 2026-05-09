@@ -6,6 +6,7 @@ from datetime import datetime
 from ..base import BaseAgent, AgentResult, AgentCapability, HandoffRequest, HandoffReason
 from ..context import AgentContext, ResearchFinding
 from ...tools.crawler import CrawlerTool
+from ...utils.helpers import invoke_progress_callback
 
 
 class DeepResearcherAgent(BaseAgent):
@@ -213,10 +214,7 @@ class DeepResearcherAgent(BaseAgent):
             "agent": self.name,
             **payload,
         }
-        try:
-            progress_callback(progress_payload)
-        except Exception:
-            pass
+        invoke_progress_callback(progress_callback, progress_payload)
 
     async def _research_gap(
         self,
